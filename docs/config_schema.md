@@ -5,7 +5,7 @@ stores it in internal flash (LittleFS), at `/littlefs/config.json`. It is
 always present, and it works without an SD card.
 
 This file holds no secret. NVS holds the Wi-Fi credentials, the hashed web page
-password and the Home Assistant token. NVS also holds the state that is not
+password, the Home Assistant token and the Music Assistant token. NVS also holds the state that is not
 configuration:
 
 - the usage counter of the day (`use_day` and `use_sec`),
@@ -28,6 +28,9 @@ configuration:
   "ha": {
     "url": "http://homeassistant.local:8123",
     "entity_id": "light.kids_room"
+  },
+  "ma": {
+    "url": "http://192.0.2.10:8095"
   },
   "webradios": [
     { "id": 1, "name": "FIP", "url": "https://icecast.example/fip", "skip_preroll": 0 }
@@ -86,6 +89,7 @@ configuration:
 | `device.name` | string | Friendly display name. The unique device ID is derived from the MAC, not stored here. |
 | `ha.url` | string | Home Assistant base URL. Prefer `https://homeassistant.local:8123`: the Long-Lived Access Token (stored in NVS, not in this file) is sent as a Bearer header on every lamp call, so plain `http://` puts it on the wire unencrypted (the device logs a warning). |
 | `ha.entity_id` | string | Home Assistant entity ID to toggle (e.g., `light.ceiling`). The Lamp tile appears if this and the URL are set (experimental feature). |
+| `ma.url` | string | Music Assistant server base URL (port 8095 by default), empty by default. With it and the account token set (web Settings card, stored in NVS, not in this file), the home screen shows a Music tile that browses the artists, albums, tracks and playlists this account can see and plays them on the device. The token is sent as a Bearer header: plain `http://` puts it on the LAN unencrypted (the device logs a warning). |
 | `webradios[].id` | int | Stable small integer, unique within the list. |
 | `webradios[].name` | string | Display name. |
 | `webradios[].url` | string | Stream or playlist URL (`.m3u`/`.pls` allowed). |

@@ -29,6 +29,7 @@
 #include "agenda.h"
 #include "notif.h"
 #include "lyrics.h"
+#include "ma_client.h"
 #include "ha_reply.h"
 #include "alarm_next.h"
 #include "stats.h"
@@ -4608,6 +4609,344 @@ static void build_playlist_tracks(lv_obj_t *scr)
 
 static void on_open_library(lv_event_t *e) { (void)e; show(build_library); }
 
+// Music Assistant browse screens ------------------------------------------
+//
+// The device browses the library of ONE Music Assistant account (address in
+// config, token in NVS) and plays on its own Music Assistant player. The
+// account is the allowlist: nothing is filtered here. ma_client does the
+// network on its own task; these screens only poll it (tick_ma).
+//
+// One list builder for every level, driven by a small stack. The items of
+// the level on screen are owned here (s_ma_items), so a rebuild (rotation,
+// language) redraws without asking the server again.
+
+#define MA_NAV_DEPTH 4   // library list, then at most artist > album > tracks
+
+typedef struct {
+    ma_list_t kind;
+    int       offset;                 // first item of the page (library lists)
+    char      parent[MA_ID_MAX];      // id of the artist / album / playlist
+    char      parent_uri[MA_URI_MAX]; // what "play all" plays
+    char      title[MA_NAME_MAX];
+} ma_level_t;
+
+static ma_level_t s_ma_stack[MA_NAV_DEPTH];
+static int        s_ma_depth;        // 0 = the root menu
+static ma_item_t *s_ma_items;        // PSRAM, from ma_take
+static int        s_ma_count;
+static bool       s_ma_more;
+static ma_state_t s_ma_view = MA_IDLE;  // what the list screen shows: BUSY, DONE or an error
+static bool       s_ma_play_wait;    // a play was sent, its result is not read yet
+
+static void build_ma(lv_obj_t *scr);
+static void build_ma_list(lv_obj_t *scr);
+
+static str_id_t ma_err_str(ma_state_t st)
+{
+    switch (st) {
+    case MA_ERR_AUTH:   return STR_MA_ERR_AUTH;
+    case MA_ERR_DENIED: return STR_MA_ERR_DENIED;
+    case MA_ERR_NET:    return STR_MA_ERR_NET;
+    case MA_ERR_PLAYER: return STR_MA_ERR_PLAYER;
+    default:            return STR_MA_ERR_OTHER;
+    }
+}
+
+static void ma_drop_items(void)
+{
+    free(s_ma_items);
+    s_ma_items = NULL;
+    s_ma_count = 0;
+    s_ma_more = false;
+}
+
+// Ask the server for the level on top of the stack and show the list screen
+// in its loading state. tick_ma swaps the result in.
+static void ma_load(void)
+{
+    if (s_ma_depth <= 0) return;
+    const ma_level_t *lv = &s_ma_stack[s_ma_depth - 1];
+    ma_drop_items();
+    s_ma_view = MA_BUSY;
+    ma_request_list(lv->kind, lv->parent[0] ? lv->parent : NULL, lv->offset);
+    show(build_ma_list);
+}
+
+static void ma_push(ma_list_t kind, const char *parent, const char *parent_uri, const char *title)
+{
+    if (s_ma_depth >= MA_NAV_DEPTH) return;
+    ma_level_t *lv = &s_ma_stack[s_ma_depth++];
+    memset(lv, 0, sizeof(*lv));
+    lv->kind = kind;
+    strlcpy(lv->parent, parent ? parent : "", sizeof(lv->parent));
+    strlcpy(lv->parent_uri, parent_uri ? parent_uri : "", sizeof(lv->parent_uri));
+    strlcpy(lv->title, title ? title : "", sizeof(lv->title));
+    ma_load();
+}
+
+static void ma_open_root(void)
+{
+    ma_cancel();
+    ma_drop_items();
+    s_ma_depth = 0;
+    s_ma_view = MA_IDLE;
+    show(build_ma);
+}
+
+static void ma_open_library(ma_list_t kind)
+{
+    str_id_t title = kind == MA_LIST_ARTISTS ? STR_ARTISTS : kind == MA_LIST_ALBUMS ? STR_ALBUMS
+                   : kind == MA_LIST_TRACKS ? STR_MA_TRACKS
+                   : kind == MA_LIST_GENRES ? STR_MA_GENRES : STR_PLAYLISTS;
+    s_ma_depth = 0;
+    ma_push(kind, NULL, NULL, T(title));
+}
+
+// Start `uri` on this device. The gate is the first statement: quiet hours
+// and the daily limit apply like to any other play.
+static void ma_start_play(const char *uri, const char *start_uri, bool shuffle)
+{
+    if (play_denied()) return;
+    if (net_state() != NET_STATE_CONNECTED) { toast(T(STR_WAITING_WIFI)); return; }
+    // Music Assistant holds its stream while the device reports a local
+    // source, so a local playback is stopped first. A running Music
+    // Assistant session is left alone: the new queue replaces it.
+    if (audio_is_active() && !source_sendspin_session_active()) ui_stop();
+    ma_play(uri, start_uri, shuffle);
+    s_ma_play_wait = true;
+    toast(T(STR_MA_STARTING));
+}
+
+static void ma_row_tap(int i)
+{
+    if (s_ma_depth <= 0 || i < 0 || i >= s_ma_count || !s_ma_items) return;
+    const ma_level_t *lv = &s_ma_stack[s_ma_depth - 1];
+    // Copy first: ma_push drops s_ma_items.
+    ma_item_t it = s_ma_items[i];
+    switch (lv->kind) {
+    case MA_LIST_ARTISTS:
+        ma_push(MA_LIST_ARTIST_ALBUMS, it.id, it.uri, it.name);
+        break;
+    case MA_LIST_ALBUMS:
+    case MA_LIST_ARTIST_ALBUMS:
+        ma_push(MA_LIST_ALBUM_TRACKS, it.id, it.uri, it.name);
+        break;
+    case MA_LIST_PLAYLISTS:
+        ma_push(MA_LIST_PLAYLIST_TRACKS, it.id, it.uri, it.name);
+        break;
+    case MA_LIST_GENRES:
+        ma_push(MA_LIST_GENRE_TRACKS, it.id, it.uri, it.name);
+        break;
+    case MA_LIST_TRACKS:
+    case MA_LIST_GENRE_TRACKS:
+        ma_start_play(it.uri, NULL, false);    // a track of these lists plays alone
+        break;
+    case MA_LIST_ALBUM_TRACKS:
+    case MA_LIST_PLAYLIST_TRACKS: {
+        // The album or the playlist, from this track on.
+        char parent_uri[MA_URI_MAX];
+        strlcpy(parent_uri, lv->parent_uri, sizeof(parent_uri));
+        ma_start_play(parent_uri, it.uri, false);
+        break;
+    }
+    }
+}
+
+static void ma_more(void)
+{
+    if (s_ma_depth <= 0) return;
+    s_ma_stack[s_ma_depth - 1].offset += MA_PAGE;
+    ma_load();
+}
+
+static void ma_back(void)
+{
+    if (s_ma_depth <= 0) { show(build_home); return; }
+    ma_level_t *lv = &s_ma_stack[s_ma_depth - 1];
+    if (ma_list_paged(lv->kind) && lv->offset >= MA_PAGE) {   // previous page first
+        lv->offset -= MA_PAGE;
+        ma_load();
+        return;
+    }
+    if (--s_ma_depth == 0) ma_open_root();
+    else ma_load();
+}
+
+static void ma_play_all(void)
+{
+    if (s_ma_depth <= 0) return;
+    char uri[MA_URI_MAX];
+    strlcpy(uri, s_ma_stack[s_ma_depth - 1].parent_uri, sizeof(uri));
+    // A genre is played shuffled (the server builds the queue: it also adds
+    // the tracks of the albums mapped to the genre). Albums and playlists
+    // keep their order.
+    const bool shuffle = (s_ma_stack[s_ma_depth - 1].kind == MA_LIST_GENRE_TRACKS);
+    if (uri[0]) ma_start_play(uri, NULL, shuffle);
+}
+
+static void on_ma_row(lv_event_t *e)
+{
+    ma_row_tap((int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e)));
+}
+static void on_ma_more(lv_event_t *e)     { (void)e; ma_more(); }
+static void on_ma_back(lv_event_t *e)     { (void)e; ma_back(); }
+static void on_ma_play_all(lv_event_t *e) { (void)e; ma_play_all(); }
+static void on_ma_artists(lv_event_t *e)   { (void)e; ma_open_library(MA_LIST_ARTISTS); }
+static void on_ma_albums(lv_event_t *e)    { (void)e; ma_open_library(MA_LIST_ALBUMS); }
+static void on_ma_tracks(lv_event_t *e)    { (void)e; ma_open_library(MA_LIST_TRACKS); }
+static void on_ma_playlists(lv_event_t *e) { (void)e; ma_open_library(MA_LIST_PLAYLISTS); }
+static void on_ma_genres(lv_event_t *e)    { (void)e; ma_open_library(MA_LIST_GENRES); }
+static void on_open_ma(lv_event_t *e)      { (void)e; ma_open_root(); }
+
+static lv_obj_t *ma_list_box(lv_obj_t *scr)
+{
+    lv_obj_t *list = list_create(scr);
+    lv_obj_set_size(list, scr_w(), scr_h() - 56);  // below the 44 px round back button (8+44)
+    lv_obj_set_style_pad_bottom(list, MINI_CLEAR, 0);
+    lv_obj_align(list, LV_ALIGN_BOTTOM_MID, 0, 0);
+    return list;
+}
+
+static void build_ma(lv_obj_t *scr)
+{
+    add_back_button(scr);
+    add_title_wide(scr, T(STR_MA_TITLE));
+    lv_obj_t *list = ma_list_box(scr);
+    lv_obj_add_event_cb(list_add_row(list, LV_SYMBOL_DIRECTORY, T(STR_ARTISTS)), on_ma_artists, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(list_add_row(list, LV_SYMBOL_DIRECTORY, T(STR_ALBUMS)), on_ma_albums, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(list_add_row(list, LV_SYMBOL_AUDIO, T(STR_MA_TRACKS)), on_ma_tracks, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(list_add_row(list, LV_SYMBOL_LIST, T(STR_PLAYLISTS)), on_ma_playlists, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(list_add_row(list, LV_SYMBOL_DIRECTORY, T(STR_MA_GENRES)), on_ma_genres, LV_EVENT_CLICKED, NULL);
+    list_titles_static(list);
+}
+
+static void build_ma_list(lv_obj_t *scr)
+{
+    add_back_cb(scr, on_ma_back);
+    if (s_ma_depth <= 0) {   // reached without a level (debug nav): nothing to show
+        add_title_wide(scr, T(STR_MA_TITLE));
+        return;
+    }
+    const ma_level_t *lv = &s_ma_stack[s_ma_depth - 1];
+    const bool genre = (lv->kind == MA_LIST_GENRE_TRACKS);
+    const bool tracks_of = (lv->kind == MA_LIST_ALBUM_TRACKS || lv->kind == MA_LIST_PLAYLIST_TRACKS || genre);
+    const bool play_all = tracks_of && s_ma_view == MA_DONE && s_ma_count > 0;
+    char title[MA_NAME_MAX];
+    strlcpy(title, lv->title, sizeof(title));
+    tags_utf8_compose(title);
+    if (play_all) {
+        // A button on both corners: add_title, never add_title_wide.
+        add_title(scr, title);
+        lv_obj_t *b = make_round_btn(scr, genre ? LV_SYMBOL_SHUFFLE : LV_SYMBOL_PLAY, 44, true, on_ma_play_all);
+        lv_obj_align(b, LV_ALIGN_TOP_RIGHT, -8, 8);
+    } else {
+        add_title_wide(scr, title);
+    }
+    if (s_ma_view != MA_DONE) {
+        empty_state_label(scr, s_ma_view == MA_BUSY || s_ma_view == MA_IDLE ? STR_MA_LOADING
+                                                                             : ma_err_str(s_ma_view));
+        return;
+    }
+    if (s_ma_count == 0 || !s_ma_items) {
+        empty_state_label(scr, STR_MA_EMPTY);
+        return;
+    }
+    // The artist is shown where the list mixes artists; inside one album or
+    // one artist it would repeat the title.
+    const bool with_sub = (lv->kind == MA_LIST_ALBUMS || lv->kind == MA_LIST_TRACKS ||
+                           lv->kind == MA_LIST_PLAYLIST_TRACKS || genre);
+    const char *icon = (lv->kind == MA_LIST_PLAYLISTS) ? LV_SYMBOL_LIST
+                     : (lv->kind == MA_LIST_ARTISTS || lv->kind == MA_LIST_ALBUMS ||
+                        lv->kind == MA_LIST_ARTIST_ALBUMS || lv->kind == MA_LIST_GENRES)
+                         ? LV_SYMBOL_DIRECTORY : LV_SYMBOL_AUDIO;
+    lv_obj_t *list = ma_list_box(scr);
+    for (int i = 0; i < s_ma_count; i++) {
+        char txt[MA_NAME_MAX + MA_SUB_MAX + 8];
+        if (with_sub && s_ma_items[i].sub[0]) {
+            snprintf(txt, sizeof(txt), "%s \xC2\xB7 %s", s_ma_items[i].name, s_ma_items[i].sub);
+        } else {
+            strlcpy(txt, s_ma_items[i].name, sizeof(txt));
+        }
+        tags_utf8_compose(txt);   // display only: ids and URIs stay as received
+        lv_obj_t *btn = list_add_row(list, icon, txt);
+        lv_obj_set_user_data(btn, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(btn, on_ma_row, LV_EVENT_CLICKED, NULL);
+    }
+    if (s_ma_more) {
+        if (ma_list_paged(lv->kind)) {
+            lv_obj_add_event_cb(list_add_row(list, LV_SYMBOL_DOWN, T(STR_MA_MORE)), on_ma_more,
+                                LV_EVENT_CLICKED, NULL);
+        } else {
+            list_add_text(list, T(STR_MA_CUT));   // sub-lists have no paging on the server
+        }
+    }
+    list_titles_static(list);
+}
+
+// Polls the Music Assistant task: the result of a play (toast on failure)
+// and the list the screen is waiting for.
+static void tick_ma(void)
+{
+    if (s_ma_play_wait) {
+        ma_state_t st = ma_play_state();
+        if (st != MA_BUSY) {
+            s_ma_play_wait = false;
+            if (st != MA_DONE && st != MA_IDLE) toast(T(ma_err_str(st)));
+        }
+    }
+    // Away from the list: its items (up to 33 KB of PSRAM) are not needed,
+    // every way back in loads again.
+    if (s_ma_items && s_active_builder != build_ma_list) ma_drop_items();
+    if (s_ma_view != MA_BUSY) return;
+    if (s_active_builder != build_ma_list) {
+        // The screen was left while loading: drop the request.
+        ma_cancel();
+        s_ma_view = MA_IDLE;
+        return;
+    }
+    ma_state_t st = ma_list_state();
+    if (st == MA_BUSY) return;
+    // Never rebuild under a finger (the back button may be held).
+    if (s_touch_indev && lv_indev_get_state(s_touch_indev) == LV_INDEV_STATE_PRESSED) return;
+    if (st == MA_DONE) {
+        ma_drop_items();
+        s_ma_items = ma_take(&s_ma_count, &s_ma_more);
+        s_ma_view = MA_DONE;
+    } else {
+        s_ma_view = (st == MA_IDLE) ? MA_ERR_OTHER : st;
+    }
+    show(build_ma_list);
+}
+
+// Debug nav (no touch injection, "game_play" precedent). Returns true when
+// the name was one of ours.
+static bool ma_nav(const char *name)
+{
+    if (strcmp(name, "ma") == 0)                { ma_open_root(); return true; }
+    if (strcmp(name, "ma_artists") == 0)        { ma_open_library(MA_LIST_ARTISTS); return true; }
+    if (strcmp(name, "ma_albums") == 0)         { ma_open_library(MA_LIST_ALBUMS); return true; }
+    if (strcmp(name, "ma_tracks") == 0)         { ma_open_library(MA_LIST_TRACKS); return true; }
+    if (strcmp(name, "ma_playlists") == 0)      { ma_open_library(MA_LIST_PLAYLISTS); return true; }
+    if (strcmp(name, "ma_genres") == 0)         { ma_open_library(MA_LIST_GENRES); return true; }
+    if (strncmp(name, "ma_tap", 6) == 0 && name[6] >= '1' && name[6] <= '3' && !name[7]) {
+        if (s_active_builder == build_ma_list && s_ma_view == MA_DONE) ma_row_tap(name[6] - '1');
+        return true;
+    }
+    if (strcmp(name, "ma_more") == 0) {
+        if (s_active_builder == build_ma_list && s_ma_view == MA_DONE && s_ma_more) ma_more();
+        return true;
+    }
+    if (strcmp(name, "ma_back") == 0) {
+        if (s_active_builder == build_ma_list) ma_back();
+        return true;
+    }
+    if (strcmp(name, "ma_play") == 0) {
+        if (s_active_builder == build_ma_list && s_ma_view == MA_DONE) ma_play_all();
+        return true;
+    }
+    return false;
+}
+
 // Podcast episodes --------------------------------------------------------
 
 static void on_episode(lv_event_t *e)
@@ -4766,6 +5105,10 @@ static void build_episodes(lv_obj_t *scr)
     if (ensure_eps(&s_episodes, &s_episodes_cap, 16)) {
         podcast_read_manifest(s_nav_podcast_id, &s_episodes, &s_episodes_cap, &s_ep_count);
     }
+    // Some feeds send "letter + combining accent"; the fonts hold only the
+    // precomposed letters. Display copy only: cache_path and the manifest keep
+    // what the feed sent (file names must never move).
+    for (size_t i = 0; i < s_ep_count; i++) tags_utf8_compose(s_episodes[i].title);
     if (s_ep_count == 0) {
         empty_state_label(scr, STR_NO_EPISODES);
         return;
@@ -7117,15 +7460,19 @@ static void build_home(lv_obj_t *scr)
     const bool ls = scr_w() > scr_h();
     const int M = PAD_SIDE, G = 10, Y0 = 54;
     const int limit = scr_h() - MINI_CLEAR;
-    lv_obj_t *wr, *pod, *lib, *sd, *game = NULL, *fav = NULL, *mem = NULL;
+    lv_obj_t *wr, *pod, *lib, *sd, *game = NULL, *fav = NULL, *mem = NULL, *mus = NULL;
 
     // Extras beyond the 4 base tiles, in display order. Memos is always shown
-    // (it greys out without SD like the other SD features), so nb is 1..6.
-    const char *ex_icon[6];
-    str_id_t ex_id[6];
-    lv_event_cb_t ex_cb[6];
-    lv_obj_t **ex_out[6];
+    // (it greys out without SD like the other SD features), so nb is 1..7.
+    const char *ex_icon[7];
+    str_id_t ex_id[7];
+    lv_event_cb_t ex_cb[7];
+    lv_obj_t **ex_out[7];
     int nb = 0;
+    if (ma_configured()) {  // Music Assistant: address and account token set
+        ex_icon[nb] = LV_SYMBOL_PLAY; ex_id[nb] = STR_TILE_MA;
+        ex_cb[nb] = on_open_ma; ex_out[nb] = &mus; nb++;
+    }
     if (game_on) {
         ex_icon[nb] = BUGNE_SYM_CALC; ex_id[nb] = STR_TILE_GAME;
         ex_cb[nb] = on_open_game; ex_out[nb] = &game; nb++;
@@ -7154,9 +7501,11 @@ static void build_home(lv_obj_t *scr)
         // the extras, packed two per row in display order; a lone last extra
         // spans the full width. One banner row keeps the original 38 px
         // game-banner geometry; two shrink to 34 px each, three shrink further.
-        const int rows = (nb + 1) / 2;  // nb is 1..6: one, two, or three rows
-        const int Gp = (rows >= 3) ? 6 : G; // squeeze gutter if 3 banner rows
-        const int banner_h = (rows >= 3) ? 30 : (rows == 2) ? 34 : 38;
+        const int rows = (nb + 1) / 2;  // nb is 1..7: one to four rows
+        // Four rows (every extra enabled) squeeze further so the four base
+        // tiles keep about the height they have with three.
+        const int Gp = (rows >= 4) ? 4 : (rows >= 3) ? 6 : G;
+        const int banner_h = (rows >= 4) ? 24 : (rows >= 3) ? 30 : (rows == 2) ? 34 : 38;
         const int w2 = (scr_w() - 2 * M - Gp) / 2;
         const int h2 = (limit - Y0 - (1 + rows) * Gp - rows * banner_h) / 2;
         wr = make_tile(scr, BUGNE_SYM_TOWER, STR_TILE_RADIOS, M, Y0, w2, h2, false, on_open_webradios);
@@ -7181,15 +7530,17 @@ static void build_home(lv_obj_t *scr)
         // promoted and both rows hold 5 cells.
         const bool e4 = (nb >= 4);
         const bool e5 = (nb >= 5);
-        const bool e6 = (nb == 6);
+        const bool e6 = (nb >= 6);
         const int w3 = (scr_w() - 2 * M - 2 * G) / 3;
         const int G4 = 6;  // 4-column rows: a tighter gutter buys the labels ~3 px each
         const int w4 = (scr_w() - 2 * M - 3 * G4) / 4;
         const int w5 = (scr_w() - 2 * M - 4 * 6) / 5; // Use 6px gutter for 5 cells
         const int wt = e6 ? w5 : e4 ? w4 : w3;     // top-row cell width
-        const int w2b = e5 ? w5 : (nb >= 3) ? w4 : w3; // row-2 cell width
+        // Every extra at once (7): row 2 holds 6 cells, labels clip (accepted).
+        const int w6 = (scr_w() - 2 * M - 5 * 4) / 6;
+        const int w2b = (nb >= 7) ? w6 : e5 ? w5 : (nb >= 3) ? w4 : w3; // row-2 cell width
         const int GT = e6 ? 6 : e4 ? G4 : G;       // top-row gutter
-        const int G2 = e5 ? 6 : (nb >= 3) ? G4 : G; // row-2 gutter
+        const int G2 = (nb >= 7) ? 4 : e5 ? 6 : (nb >= 3) ? G4 : G; // row-2 gutter
         const int h3 = (limit - Y0 - G) / 2;
         const int row2_off = (nb == 1) ? (w3 + G) / 2 : 0;  // centers a 2-tile row
         wr = make_tile(scr, BUGNE_SYM_TOWER, STR_TILE_RADIOS, M, Y0, wt, h3, false, on_open_webradios);
@@ -7228,6 +7579,8 @@ static void build_home(lv_obj_t *scr)
         // The tuner tile stays enabled on purpose: it makes no sound.
     }
     if (mem && (q || !source_sd_present())) lv_obj_add_state(mem, LV_STATE_DISABLED);
+    // Music Assistant only streams: greyed without Wi-Fi, like the web radios.
+    if (mus && (q || net_state() != NET_STATE_CONNECTED)) lv_obj_add_state(mus, LV_STATE_DISABLED);
     // Discreet unread-memos alert: a small red dot on the memos tile. Computed
     // at build time only; the receive flag, the SD-presence edge and the memo
     // list actions all rebuild home (no per-tick directory scan).
@@ -9556,6 +9909,18 @@ static const nav_screen_t NAV_SCREENS[] = {
     { "library_artists",   build_library_artists },
     { "library_albums",    build_library_albums },
     { "playlists",         build_playlists },
+    { "ma",                build_ma },       // Music Assistant: every "ma*" name is handled by ma_nav
+    { "ma_artists",        build_ma_list },
+    { "ma_albums",         build_ma_list },
+    { "ma_tracks",         build_ma_list },
+    { "ma_playlists",      build_ma_list },
+    { "ma_genres",         build_ma_list },
+    { "ma_tap1",           build_ma_list },  // tap row 1, 2 or 3
+    { "ma_tap2",           build_ma_list },
+    { "ma_tap3",           build_ma_list },
+    { "ma_more",           build_ma_list },
+    { "ma_back",           build_ma_list },
+    { "ma_play",           build_ma_list },  // the round Play button of an album or a playlist
     { "playlist_tracks",   build_playlist_tracks },  // the first playlist, see tick_nav_request
     { "game",              build_game_setup },
     { "game_play",         build_game },
@@ -9842,6 +10207,7 @@ static void tick_nav_request(void)
             show(source_sendspin_session_active() ? build_sendspin_playing : build_now_playing);
             return;
         }
+        if (ma_nav(name)) return;
         if (strcmp(name, "sd_low_alert") == 0) {
             if (s_asleep) exit_sleep();  // the message only shows on an awake screen
             show(build_home);
@@ -10105,6 +10471,14 @@ static void tick_apply_config(void)
     if (config_store_get()->ui.game != s_game_flag_applied) {
         bool first = (s_game_flag_applied == -1);
         s_game_flag_applied = config_store_get()->ui.game;
+        if (!first && s_active_builder == build_home) show(build_home);
+    }
+
+    // Same for the Music Assistant tile (address or token set or removed).
+    static int s_ma_flag_applied = -1;
+    if ((int)ma_configured() != s_ma_flag_applied) {
+        bool first = (s_ma_flag_applied == -1);
+        s_ma_flag_applied = ma_configured();
         if (!first && s_active_builder == build_home) show(build_home);
     }
 
@@ -11334,6 +11708,7 @@ static void sleep_timer_cb(lv_timer_t *t)
     tick_art();  // before tick_now_playing: a rebuild here re-creates its labels
     tick_ss_art();  // after tick_sendspin: a rebuild here re-creates its labels too
     tick_now_playing();
+    tick_ma();      // its own screens only; position not load-bearing
     tick_lyrics();  // after tick_art, tick_ss_art and tick_now_playing: it may rebuild the playing screen they just refreshed
     tick_remote();
     tick_advance();

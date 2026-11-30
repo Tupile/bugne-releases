@@ -137,10 +137,20 @@ typedef struct {
     char entity_id[CFG_HA_ENTITY_MAX];
 } config_ha_t;
 
+// Music Assistant server (browse and play from the device). The account
+// token is an NVS secret, like the Home Assistant one.
+#define CFG_MA_URL_MAX 128
+#define CFG_MA_TOKEN_MAX 768
+
+typedef struct {
+    char url[CFG_MA_URL_MAX];
+} config_ma_t;
+
 typedef struct {
     int  schema_version;
     char device_name[CFG_DEVICE_NAME_MAX];
     config_ha_t ha;
+    config_ma_t ma;
 
     config_webradio_t webradios[CFG_MAX_WEBRADIOS];
     size_t            webradio_count;
@@ -308,6 +318,13 @@ esp_err_t config_store_check_password(const char *plain);
 // Home Assistant access token. Stored in NVS.
 esp_err_t config_store_get_ha_token(char *token, size_t max_len);
 esp_err_t config_store_set_ha_token(const char *token);
+
+// Music Assistant account token. Stored in NVS; an empty string erases it.
+// config_store_ma_token_set() answers from RAM after its first call, so the
+// UI can ask on every home build.
+esp_err_t config_store_get_ma_token(char *token, size_t max_len);
+esp_err_t config_store_set_ma_token(const char *token);
+bool config_store_ma_token_set(void);
 
 #ifdef __cplusplus
 }

@@ -126,6 +126,7 @@ static int prune_calls; static size_t prune_n;
 static int podcast_prune_manifests(const int *ids, size_t n) {
     (void)ids; prune_calls++; prune_n = n; return 0;
 }
+static void ma_forget_player(void) {}  // config_post tells the Music Assistant client
 #define REQUIRE_AUTH(req, rv) do { if (!(req)->authed) { (req)->status = 401; return rv; } } while (0)
 '''
 

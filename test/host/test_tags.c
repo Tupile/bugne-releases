@@ -372,6 +372,91 @@ static void test_utf8_trim_partial(void)
 }
 
 
+// A feed can send an accented letter as base letter + combining mark (seen in
+// real episode titles). The screen font has only the precomposed letters, so
+// the pair showed as the bare letter plus a missing-glyph box.
+static void test_utf8_compose(void)
+{
+    char s[96];
+
+    // The real case: "sorcie" + U+0300 + "re".
+    strcpy(s, "sorcie\xCC\x80re des neiges"); tags_utf8_compose(s);
+    CHECK_STR(s, "sorci\xC3\xA8re des neiges", "the real feed case");
+
+    strcpy(s, "e\xCC\x81toile\xCC\x81");  tags_utf8_compose(s);
+    CHECK_STR(s, "\xC3\xA9toil\xC3\xA9", "acute, pair at the very end");
+    strcpy(s, "me\xCC\x82me");            tags_utf8_compose(s);
+    CHECK_STR(s, "m\xC3\xAAme", "circumflex");
+    strcpy(s, "Noe\xCC\x88l");            tags_utf8_compose(s);
+    CHECK_STR(s, "No\xC3\xABl", "diaeresis");
+    strcpy(s, "c\xCC\xA7" "a");           tags_utf8_compose(s);
+    CHECK_STR(s, "\xC3\xA7" "a", "cedilla");
+    strcpy(s, "n\xCC\x83");               tags_utf8_compose(s);
+    CHECK_STR(s, "\xC3\xB1", "tilde");
+    strcpy(s, "E\xCC\x81" "COLE A\xCC\x80"); tags_utf8_compose(s);
+    CHECK_STR(s, "\xC3\x89" "COLE \xC3\x80", "upper case");
+    strcpy(s, "s\xCC\x8C");               tags_utf8_compose(s);
+    CHECK_STR(s, "\xC5\xA1", "caron, Latin Extended-A result");
+    strcpy(s, "\xC3\xA9" "e\xCC\x81");    tags_utf8_compose(s);
+    CHECK_STR(s, "\xC3\xA9\xC3\xA9", "base right after a multi-byte character");
+
+    // Left alone.
+    strcpy(s, "d\xC3\xA9j\xC3\xA0 compos\xC3\xA9"); tags_utf8_compose(s);
+    CHECK_STR(s, "d\xC3\xA9j\xC3\xA0 compos\xC3\xA9", "already composed");
+    strcpy(s, "plain ascii");             tags_utf8_compose(s);
+    CHECK_STR(s, "plain ascii", "ascii");
+    strcpy(s, "");                        tags_utf8_compose(s);
+    CHECK_STR(s, "", "empty string");
+    strcpy(s, "x\xCC\x81y");              tags_utf8_compose(s);
+    CHECK_STR(s, "x\xCC\x81y", "pair with no precomposed letter");
+    strcpy(s, "\xCC\x81" "a");            tags_utf8_compose(s);
+    CHECK_STR(s, "\xCC\x81" "a", "mark first in the string");
+    strcpy(s, "\xC3\xA9\xCC\x81");        tags_utf8_compose(s);
+    CHECK_STR(s, "\xC3\xA9\xCC\x81", "mark after a 2-byte character");
+    strcpy(s, "1\xCC\x81");               tags_utf8_compose(s);
+    CHECK_STR(s, "1\xCC\x81", "mark after a digit");
+    strcpy(s, "e\xCD\xA0");               tags_utf8_compose(s);
+    CHECK_STR(s, "e\xCD\xA0", "mark of the second block (CD xx)");
+    strcpy(s, "Halloween \xF0\x9F\x91\xBB\xF0\x9F\x8E\x83 \xE2\x9D\x84\xEF\xB8\x8F");
+    tags_utf8_compose(s);
+    CHECK_STR(s, "Halloween \xF0\x9F\x91\xBB\xF0\x9F\x8E\x83 \xE2\x9D\x84\xEF\xB8\x8F",
+              "emoji and U+FE0F pass through");
+
+    // Two marks on one base: the first composes, the second stays.
+    strcpy(s, "e\xCC\x81\xCC\x82");       tags_utf8_compose(s);
+    CHECK_STR(s, "\xC3\xA9\xCC\x82", "two marks in a row");
+
+    // A string cut inside the mark: unchanged, nothing read past the NUL.
+    memset(s, 'Z', sizeof(s));
+    memcpy(s, "e\xCC", 3);                tags_utf8_compose(s);
+    CHECK_STR(s, "e\xCC", "cut inside the mark");
+    CHECK(s[3] == 'Z', "cut inside the mark: wrote past the terminator");
+
+    // Idempotent.
+    strcpy(s, "sorcie\xCC\x80re e\xCC\x81\xCC\x82"); tags_utf8_compose(s);
+    char once[96]; strcpy(once, s);       tags_utf8_compose(s);
+    CHECK_STR(s, once, "composing twice");
+
+    // Every ASCII letter with every mark of the 0xCC block: the result is the
+    // untouched 3 bytes or one 2-byte character inside the screen font's range
+    // (U+00C0..U+017F).
+    for (int base = 'A'; base <= 'z'; base++) {
+        if (base > 'Z' && base < 'a') continue;
+        for (int m = 0x80; m <= 0xBF; m++) {
+            char in[4] = { (char)base, (char)0xCC, (char)m, 0 };
+            char t[4]; memcpy(t, in, 4);
+            tags_utf8_compose(t);
+            if (strcmp(t, in) == 0) continue;
+            unsigned char a = (unsigned char)t[0], b = (unsigned char)t[1];
+            unsigned cp = ((a & 0x1Fu) << 6) | (b & 0x3Fu);
+            CHECK(strlen(t) == 2 && (a & 0xE0) == 0xC0 && (b & 0xC0) == 0x80 &&
+                  cp >= 0xC0 && cp <= 0x17F,
+                  "compose %c + CC %02X gave U+%04X (len %zu)", base, m, cp, strlen(t));
+        }
+    }
+}
+
+
 // ---- APIC (embedded cover) ---------------------------------------------------
 
 // One v2.3/v2.4 APIC frame: 4-char id, size, flags, then the picture payload
@@ -517,6 +602,7 @@ int main(void)
     test_vorbis_wrap_lengths();
     test_vorbis_truncates();
     test_utf8_trim_partial();
+    test_utf8_compose();
     test_apic_basic();
     test_apic_front_cover_wins();
     test_apic_v22();

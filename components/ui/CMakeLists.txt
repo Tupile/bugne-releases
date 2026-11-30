@@ -8,7 +8,7 @@ idf_component_register(
                   espressif__esp_lvgl_port lvgl__lvgl
                   espressif__esp_jpeg
                   http_util esp_http_client esp-tls mbedtls espressif__cjson
-                  board net config_store source_sd source_stream source_sendspin podcast audio decode library stats tuner memo playlist
+                  board net config_store source_sd source_stream source_sendspin podcast audio decode library stats tuner memo playlist ma_client
     WHOLE_ARCHIVE  # keep lv_mem_psram.c: LVGL (a dependency) calls lv_*_core but
                    # nothing here references them, so the linker would drop them.
 )

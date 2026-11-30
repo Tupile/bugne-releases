@@ -200,6 +200,21 @@ typedef enum {
     STR_LYRICS_INSTRUMENTAL,// lyrics view: the song has no words
     STR_LYRICS_OFFLINE,     // lyrics view: nothing on the card and no Wi-Fi
     STR_LYRICS_ERROR,       // lyrics view: the lookup failed
+    // Music Assistant browse screens
+    STR_TILE_MA,
+    STR_MA_TITLE,
+    STR_MA_TRACKS,
+    STR_MA_GENRES,
+    STR_MA_LOADING,
+    STR_MA_EMPTY,
+    STR_MA_MORE,
+    STR_MA_CUT,
+    STR_MA_STARTING,
+    STR_MA_ERR_AUTH,
+    STR_MA_ERR_DENIED,
+    STR_MA_ERR_NET,
+    STR_MA_ERR_PLAYER,
+    STR_MA_ERR_OTHER,
     STR__COUNT
 } str_id_t;
 

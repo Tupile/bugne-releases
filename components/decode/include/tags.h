@@ -41,6 +41,14 @@ void tags_copy_utf8(char *out, size_t size, const char *s, size_t n);
 // tab stopped parsing that folder) and renders as a garbage glyph on screen.
 void tags_utf8_trim_partial(char *s);
 
+// Replace "ASCII letter + combining accent" (grave, acute, circumflex, tilde,
+// diaeresis, ring, caron, cedilla) by the precomposed letter, in place: the
+// screen fonts hold only precomposed letters (up to U+017F). The string can
+// only shrink. A pair with no precomposed letter in that range, and anything
+// else, is left byte for byte. Display only: never apply it to a string used
+// as a key or to build a file name.
+void tags_utf8_compose(char *s);
+
 // Locate the embedded JPEG cover in an ID3v2 tag (APIC frame, PIC in v2.2).
 // Report-only, so it stays pure: on success *off/*len delimit the image bytes
 // INSIDE tag, which the caller copies before its buffer goes away. A front

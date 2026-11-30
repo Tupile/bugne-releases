@@ -54,6 +54,7 @@ static void set_defaults(config_t *c)
     c->device_name[0] = '\0';  // empty -> consumers fall back to "Bugne <id>"
     c->ha.url[0] = '\0';
     c->ha.entity_id[0] = '\0';
+    c->ma.url[0] = '\0';
     c->webradio_count = 0;
     c->podcast_count = 1;
     c->podcasts[0].id = 1;
@@ -184,6 +185,14 @@ static void load_from_json(config_t *c, const cJSON *root)
         const cJSON *eid = cJSON_GetObjectItemCaseSensitive(ha, "entity_id");
         if (cJSON_IsString(eid) && eid->valuestring) {
             strlcpy(c->ha.entity_id, eid->valuestring, sizeof(c->ha.entity_id));
+        }
+    }
+
+    const cJSON *ma = cJSON_GetObjectItemCaseSensitive(root, "ma");
+    if (cJSON_IsObject(ma)) {
+        const cJSON *url = cJSON_GetObjectItemCaseSensitive(ma, "url");
+        if (cJSON_IsString(url) && url->valuestring) {
+            strlcpy(c->ma.url, url->valuestring, sizeof(c->ma.url));
         }
     }
 
@@ -404,6 +413,9 @@ static esp_err_t save_to_disk(const config_t *c)
     if (!ha ||
         !cJSON_AddStringToObject(ha, "url", c->ha.url) ||
         !cJSON_AddStringToObject(ha, "entity_id", c->ha.entity_id)) goto no_mem;
+
+    cJSON *ma = cJSON_AddObjectToObject(root, "ma");
+    if (!ma || !cJSON_AddStringToObject(ma, "url", c->ma.url)) goto no_mem;
 
     cJSON *radios = cJSON_AddArrayToObject(root, "webradios");
     if (!radios) goto no_mem;
@@ -806,6 +818,7 @@ esp_err_t config_store_favorite_remove(int index)
 #define NVS_KEY_PW_SALT "pw_salt"
 #define NVS_KEY_PW_HASH "pw_hash"
 #define NVS_KEY_HA_TOKN "ha_token"
+#define NVS_KEY_MA_TOKN "ma_token"
 #define NVS_KEY_DLJOB   "dljob"
 #define NVS_KEY_RESUME  "resume"
 #define NVS_KEY_HISCORE "highscore"
@@ -893,7 +906,8 @@ esp_err_t config_store_write_json(const char *json)
     }
     const cJSON *ver = cJSON_GetObjectItemCaseSensitive(root, "schema_version");
     if (!cJSON_IsNumber(ver) || ver->valueint != CFG_SCHEMA_VERSION ||
-        cJSON_HasObjectItem(root, "ha_token")) {
+        cJSON_HasObjectItem(root, "ha_token") ||
+        cJSON_HasObjectItem(root, "ma_token")) {
         cJSON_Delete(root);
         return ESP_ERR_INVALID_ARG;
     }
@@ -1034,6 +1048,62 @@ esp_err_t config_store_set_ha_token(const char *token)
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
     return err;
+}
+
+// -1 = not read yet, 0 = no token, 1 = token stored.
+static volatile int s_ma_token_state = -1;
+
+esp_err_t config_store_get_ma_token(char *token, size_t max_len)
+{
+    if (!token || max_len == 0) return ESP_ERR_INVALID_ARG;
+    token[0] = '\0';
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &h);
+    if (err != ESP_OK) return err;
+    size_t len = max_len;
+    err = nvs_get_str(h, NVS_KEY_MA_TOKN, token, &len);
+    nvs_close(h);
+    if (err != ESP_OK) token[0] = '\0';
+    return err;
+}
+
+esp_err_t config_store_set_ma_token(const char *token)
+{
+    if (!token) return ESP_ERR_INVALID_ARG;
+    size_t len = strnlen(token, CFG_MA_TOKEN_MAX);
+    if (len >= CFG_MA_TOKEN_MAX) return ESP_ERR_INVALID_SIZE;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)token[i];
+        if (c < 0x21 || c > 0x7e) return ESP_ERR_INVALID_ARG;
+    }
+    nvs_handle_t h;
+    ESP_RETURN_ON_ERROR(nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h), TAG, "nvs open failed");
+    esp_err_t err;
+    if (token[0]) {
+        err = nvs_set_str(h, NVS_KEY_MA_TOKN, token);
+    } else {
+        err = nvs_erase_key(h, NVS_KEY_MA_TOKN);
+        if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    }
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    if (err == ESP_OK) s_ma_token_state = token[0] ? 1 : 0;
+    return err;
+}
+
+bool config_store_ma_token_set(void)
+{
+    if (s_ma_token_state < 0) {
+        nvs_handle_t h;
+        size_t len = 0;
+        bool set = false;
+        if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+            set = nvs_get_str(h, NVS_KEY_MA_TOKN, NULL, &len) == ESP_OK && len > 1;
+            nvs_close(h);
+        }
+        s_ma_token_state = set ? 1 : 0;
+    }
+    return s_ma_token_state == 1;
 }
 
 esp_err_t config_store_get_dljob(config_dljob_t *job)

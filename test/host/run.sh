@@ -351,6 +351,21 @@ gcc -std=c11 -Wall -Wextra -g \
 echo "=== running ==="
 "$OUT/test_art"
 
+echo "=== building ma_parse host tests ==="
+# ma_parse.c is pure; cJSON comes from the managed component (see below).
+MA_CJSON="../../managed_components/espressif__cjson/cJSON"
+[ -f "$MA_CJSON/cJSON.c" ] || { echo "missing $MA_CJSON: run idf.py reconfigure first"; exit 1; }
+gcc -std=c11 -g -w -c "$MA_CJSON/cJSON.c" -o "$OUT/ma_cjson.o"
+gcc -std=c11 -Wall -Wextra -g \
+    -I ../../components/ma_client/include \
+    -I ../../components/decode/include -I "$MA_CJSON" \
+    -o "$OUT/test_ma_parse" \
+    test_ma_parse.c ../../components/ma_client/ma_parse.c ../../components/decode/tags.c \
+    "$OUT/ma_cjson.o" -lm
+
+echo "=== running ==="
+"$OUT/test_ma_parse"
+
 echo "=== building tags host tests ==="
 # tags.c is pure (no ESP dependency), so it compiles straight into the test.
 gcc -std=c11 -Wall -Wextra -g \

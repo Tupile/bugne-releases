@@ -22,4 +22,5 @@ idf_component_register(
         memo
         playlist
         decode
+        ma_client
 )

@@ -6,6 +6,7 @@
 // DNS hijack in net drives the captive portal. Login and sessions are added in
 // a later pass; in AP mode access is gated by the WPA2 AP password.
 #include "web_config.h"
+#include "ma_client.h"
 #include "config_store.h"
 #include "board.h"
 #include "net.h"
@@ -921,6 +922,60 @@ static esp_err_t ha_token_post(httpd_req_t *req)
     return httpd_resp_sendstr(req, "token saved");
 }
 
+// POST /api/ma/token: the Music Assistant account token, plain text body.
+// An empty body erases it. Same rules as the Home Assistant token: stored in
+// NVS, never returned by any route.
+static esp_err_t ma_token_post(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req, ESP_FAIL);
+    char *token = heap_caps_malloc(CFG_MA_TOKEN_MAX, MALLOC_CAP_SPIRAM);
+    if (!token) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no memory");
+        return ESP_FAIL;
+    }
+    size_t len = 0;
+    esp_err_t err = read_body(req, token, CFG_MA_TOKEN_MAX, &len);
+    if (err != ESP_OK) {
+        free(token);
+        httpd_resp_send_err(req, err == ESP_ERR_INVALID_SIZE ? HTTPD_413_CONTENT_TOO_LARGE
+                                                          : HTTPD_400_BAD_REQUEST,
+                            "invalid token body");
+        return ESP_FAIL;
+    }
+    // A pasted token often ends with a newline or a space.
+    while (len > 0 && (token[len - 1] == '\n' || token[len - 1] == '\r' || token[len - 1] == ' ')) {
+        token[--len] = '\0';
+    }
+    err = memchr(token, '\0', len) ? ESP_ERR_INVALID_ARG : config_store_set_ma_token(token);
+    memset(token, 0, CFG_MA_TOKEN_MAX);
+    free(token);
+    if (err == ESP_ERR_INVALID_ARG || err == ESP_ERR_INVALID_SIZE)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid token");
+    if (err != ESP_OK)
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "token save failed");
+    ma_forget_player();
+    return httpd_resp_sendstr(req, "token saved");
+}
+
+// POST /api/ma/test: the DEVICE asks Music Assistant who the token belongs
+// to, so the page tests the path the device will use. 200 with the account
+// name, or 502 with a short reason the page translates.
+static esp_err_t ma_test_post(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req, ESP_OK);
+    char user[MA_USER_MAX];
+    const char *why;
+    switch (ma_test(user, sizeof(user))) {
+    case MA_DONE:       return httpd_resp_sendstr(req, user);
+    case MA_ERR_AUTH:   why = "token refused"; break;
+    case MA_ERR_DENIED: why = "not allowed"; break;
+    case MA_ERR_NET:    why = "server not reachable"; break;
+    default:            why = ma_configured() ? "unexpected answer" : "address or token missing"; break;
+    }
+    httpd_resp_set_status(req, "502 Bad Gateway");
+    return httpd_resp_sendstr(req, why);
+}
+
 static esp_err_t config_post(httpd_req_t *req)
 {
     REQUIRE_AUTH(req, ESP_FAIL);
@@ -948,7 +1003,13 @@ static esp_err_t config_post(httpd_req_t *req)
                  strstr(buf, "\"panel_invert\"") ? "present" : "MISSING");
         cJSON *root = cJSON_Parse(buf);
         bool legacy_token = root && cJSON_HasObjectItem(root, "ha_token");
+        bool ma_token = root && cJSON_HasObjectItem(root, "ma_token");
         cJSON_Delete(root);
+        if (ma_token) {
+            free(buf);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                                       "ma_token is not accepted here; use POST /api/ma/token");
+        }
         if (legacy_token) {
             free(buf);
             return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
@@ -967,6 +1028,7 @@ static esp_err_t config_post(httpd_req_t *req)
     int ids[CFG_MAX_PODCASTS];
     for (size_t i = 0; i < c->podcast_count; i++) ids[i] = c->podcasts[i].id;
     podcast_prune_manifests(ids, c->podcast_count);
+    ma_forget_player();  // the Music Assistant address may have changed
     return httpd_resp_sendstr(req, "config saved");
 }
 
@@ -2044,6 +2106,8 @@ static esp_err_t status_get(httpd_req_t *req)
     // Same idea for notifications: the field existing means POST /api/notify
     // exists, its value says whether one is held.
     cJSON_AddBoolToObject(o, "notify", ui_notif_held());
+    // Music Assistant browsing is set up (address and account token).
+    cJSON_AddBoolToObject(o, "ma", ma_configured());
     cJSON *sd = cJSON_AddObjectToObject(o, "sd");
     if (sd) {
         cJSON_AddBoolToObject(sd, "present", sd_present);
@@ -2098,7 +2162,7 @@ esp_err_t web_config_start(void)
                                // class of bug as the Sendspin httpd fix). Stays
                                // internal RAM: these handlers write flash.
     cfg.max_open_sockets = 3;  // keep lwip sockets free for streaming + Sendspin
-    cfg.max_uri_handlers = 46; // default 8 is below our route count (registration
+    cfg.max_uri_handlers = 48; // default 8 is below our route count (registration
                                // past the limit fails silently, e.g. /api/playback).
                                // Keep a couple of spare slots above the table below.
     ESP_RETURN_ON_ERROR(httpd_start(&s_server, &cfg), TAG, "httpd start failed");
@@ -2110,6 +2174,8 @@ esp_err_t web_config_start(void)
         {.uri = "/api/config",   .method = HTTP_GET,  .handler = config_get},
         {.uri = "/api/config",   .method = HTTP_POST, .handler = config_post},
         {.uri = "/api/ha/token", .method = HTTP_POST, .handler = ha_token_post},
+        {.uri = "/api/ma/token", .method = HTTP_POST, .handler = ma_token_post},
+        {.uri = "/api/ma/test", .method = HTTP_POST, .handler = ma_test_post},
         {.uri = "/api/logs",     .method = HTTP_GET,  .handler = logs_get},
         {.uri = "/api/coredump", .method = HTTP_GET,  .handler = coredump_get},
         {.uri = "/api/coredump/erase", .method = HTTP_POST, .handler = coredump_erase_post},

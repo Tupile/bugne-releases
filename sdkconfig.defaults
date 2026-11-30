@@ -39,6 +39,10 @@ CONFIG_LV_USE_QRCODE=y
 # LVGL: enable snapshot (GET /api/screenshot renders the live screen off-screen).
 CONFIG_LV_USE_SNAPSHOT=y
 
+# LVGL: draw nothing for a character no font has (emoji in a podcast or song
+# title). The default draws an empty box of half a line height for each one.
+CONFIG_LV_USE_FONT_PLACEHOLDER=n
+
 # LVGL heap lives in PSRAM (custom allocator in components/ui/lv_mem_psram.c)
 # instead of a 64 KB static array in scarce internal RAM.
 CONFIG_LV_USE_CUSTOM_MALLOC=y
