@@ -115,7 +115,7 @@ dependencies:
       type: service
     version: 1.1.1
   espressif/esp_lvgl_port:
-    component_hash: d3c020b45c3dfc0d1706a83b63a1c34a6eb444a6e935f9afff79f92b7b94dcef
+    component_hash: d6e8ea2e84d1042dcec295222b9d3c33ee939f5093e4881c0ab5d7873471d1b5
     dependencies:
     - name: idf
       require: private
@@ -127,7 +127,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 2.9.0
+    version: 2.9.2
   espressif/esp_websocket_client:
     component_hash: dc00233af846f3a744ada283a300e0d586040aadc3ee67361645ecdce4523672
     dependencies:
@@ -153,7 +153,7 @@ dependencies:
       type: idf
     version: 6.1.1
   joltwallet/littlefs:
-    component_hash: e1a0f4a6adf821759cb34703a91107bbdce5d7ff6f4728f40ab012bb87842974
+    component_hash: 98b5f96bcfbbfad65630fc3c47374e1b0da438c85432f76c7f4676010247576b
     dependencies:
     - name: idf
       require: private
@@ -161,7 +161,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.23.1
+    version: 1.23.4
   lvgl/lvgl:
     component_hash: 7d82410747bbfb319531449749e940f440f8414f041f9eaba13f0d1dd7f58cdd
     dependencies:
@@ -236,6 +236,6 @@ direct_dependencies:
 - joltwallet/littlefs
 - lvgl/lvgl
 - sendspin/sendspin-cpp
-manifest_hash: 8ddcceb6deac3b8bd1dc503b364bad5b5ed66de76304edf27b9cdd898ec3bd3f
+manifest_hash: fd91f7c72c55edd36bba0d26daf76e21bbc0758f86bfe228ca9f69b292679ae3
 target: esp32s3
 version: 3.0.0
