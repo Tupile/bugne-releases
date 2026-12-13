@@ -24,12 +24,12 @@ def web_body(name):
 # GATE PLACEMENT RULE: the row tap is a user entry point, the parental gate is
 # its first statement.
 tap = ui_body("static void on_playlist_track(lv_event_t *e)")
-assert tap.lstrip().startswith("if (play_denied()) return;"), "tap gate"
+assert tap.lstrip().startswith("if (listen_denied()) return;"), "tap gate"
 
 # The web play action is gated before it touches the playing snapshot.
 m = re.search(r"case UI_REMOTE_PLAY_PLAYLIST:(.*?)case UI_REMOTE_SLEEP", ui, re.S)
 assert m, "remote case"
-assert m.group(1).index("play_denied()") < m.group(1).index("playlist_start("), "remote gate"
+assert m.group(1).index("listen_denied()") < m.group(1).index("playlist_start("), "remote gate"
 
 # One place where a playlist becomes the play context, used by the tap and by
 # the web action.

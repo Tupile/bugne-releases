@@ -22,6 +22,7 @@
 #include "library.h"
 #include "quiet.h"
 #include "usage.h"
+#include "revision.h"
 #include "sleep_fade.h"
 #include "tone.h"
 #include "updcheck.h"
@@ -2185,6 +2186,74 @@ static bool play_denied(void)
     if (limit_hit())    { toast(T(STR_LIMIT_REACHED)); return true; }
     return false;
 }
+
+// Forced times-table revision (ui.revision, a parental option): before a new
+// listening the child solves REVISION_GOAL questions of the table of the
+// week, which opens a session until REVISION_IDLE_S without sound. The pure
+// parts are in revision.c. LVGL task only, except ui_revision_table.
+static revision_session_t s_rev_session;
+static bool     s_rev_remote;    // true while tick_remote applies a web command
+static uint32_t s_rev_boot_rnd;  // stands for the week number without a valid clock
+static void revision_open(void); // defined with the game screen, which it reuses
+
+static bool revision_enabled(void)
+{
+    const config_t *c = config_store_get();
+    return c && c->ui.revision;
+}
+
+// The table is computed, never stored: same value all week and after a reboot.
+static int rev_table_now(void)
+{
+    uint32_t seed = (uint32_t)strtoul(board_device_id(), NULL, 16);
+    if (!time_valid()) return revision_table(s_rev_boot_rnd, seed);
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    return revision_table((uint32_t)revision_week(tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday),
+                          seed);
+}
+
+int ui_revision_table(void)
+{
+    return revision_enabled() ? rev_table_now() : 0;
+}
+
+static void rev_grant(const char *why)
+{
+    if (!revision_enabled()) return;
+    if (revision_required(&s_rev_session)) ESP_LOGI(TAG, "revision: session opened (%s)", why);
+    revision_grant(&s_rev_session, esp_timer_get_time() / 1000000);
+}
+
+// The revision half of the listening gate. True = refused, and the revision
+// screen is now open. A web command is never refused: it opens a session.
+static bool revision_denied(void)
+{
+    if (!revision_enabled()) return false;
+    if (s_rev_remote) { rev_grant("remote start"); return false; }
+    if (!revision_required(&s_rev_session)) return false;
+    revision_open();
+    return true;
+}
+
+// Gate of the LISTENING entry points (radio, podcast, SD, library, playlist,
+// favorite, Jukebox). The game, the tools and the memos keep play_denied():
+// they are not a listening. The parental block comes first, so no revision
+// is shown during quiet hours or with the daily limit used up.
+static bool listen_denied(void)
+{
+    return play_denied() || revision_denied();
+}
+
+static void tick_revision(void)
+{
+    if (!s_rev_boot_rnd) s_rev_boot_rnd = esp_random() | 1;
+    bool was = s_rev_session.unlocked;
+    bool sound = (audio_is_active() && !audio_is_paused()) || source_sendspin_active();
+    revision_tick(&s_rev_session, sound, esp_timer_get_time() / 1000000);
+    if (was && !s_rev_session.unlocked) ESP_LOGI(TAG, "revision: session closed");
+}
 static lv_obj_t *make_tile(lv_obj_t *scr, const char *icon, str_id_t label_id,
                             int x, int y, int w, int h, bool horizontal, lv_event_cb_t cb);
 static void on_prev(lv_event_t *e);  // defined with the local playback context
@@ -2280,6 +2349,9 @@ static void on_pause(lv_event_t *e)
 {
     lv_obj_t *btn = lv_event_get_target(e);
     if (generated_source_active()) return;
+    // Resuming after the revision session closed is a new listening. On a
+    // refusal the revision screen replaced this one: the button is gone.
+    if (audio_is_paused() && revision_denied()) return;
     bool paused = !audio_is_paused();
     audio_set_paused(paused);
     if (paused) {
@@ -3173,6 +3245,7 @@ static void on_ss_pause(lv_event_t *e)
     (void)e;
     // Derive the intent from the actual stream state, so it stays correct even if
     // playback was paused/resumed from Music Assistant itself.
+    if (!source_sendspin_active() && revision_denied()) return;  // resume = new listening
     source_sendspin_command(source_sendspin_active() ? SENDSPIN_CMD_PAUSE : SENDSPIN_CMD_PLAY);
 }
 
@@ -3408,7 +3481,7 @@ static void ss_refresh(void)
 
 static void on_webradio(lv_event_t *e)
 {
-    if (play_denied()) return;
+    if (listen_denied()) return;
     lv_obj_t *btn = lv_event_get_target(e);
     int i = (int)(intptr_t)lv_obj_get_user_data(btn);
     const config_t *c = config_store_get();
@@ -3506,7 +3579,7 @@ static void build_webradios(lv_obj_t *scr)
 // are ignored (list edges).
 static void play_ctx_at_ex_skip(int i, bool show_np, int skip_override_ms)
 {
-    if (play_denied()) return;
+    if (listen_denied()) return;
     if (s_play_ctx == PLAY_CTX_SD) {
         // Navigate the playing folder's own snapshot, not the live browse list.
         if (!s_play_sd_names || i < 0 || (size_t)i >= s_play_sd_count) return;
@@ -3610,7 +3683,7 @@ static void ui_remote_apply(ui_remote_t cmd, int arg)
         // parentally blocked (quiet hours or exhausted daily limit).
         if (ss) {
             if (source_sendspin_active()) source_sendspin_command(SENDSPIN_CMD_PAUSE);
-            else if (play_denied()) break;
+            else if (listen_denied()) break;
             else source_sendspin_command(SENDSPIN_CMD_PLAY);
         } else if (audio_arbiter_active() == AUDIO_SOURCE_TONE) {
             s_tone_stop = true;  // a tone cannot pause: the toggle stops it
@@ -3618,7 +3691,7 @@ static void ui_remote_apply(ui_remote_t cmd, int arg)
             // the alarm / timer beep is ended from its own screen
         } else {
             if (audio_is_paused()) {
-                if (play_denied()) break;
+                if (listen_denied()) break;
                 audio_set_paused(false);
             } else {
                 audio_set_paused(true);
@@ -3635,12 +3708,12 @@ static void ui_remote_apply(ui_remote_t cmd, int arg)
         }
         break;
     case UI_REMOTE_NEXT:
-        if (play_denied()) break;
+        if (listen_denied()) break;
         if (ss) source_sendspin_command(SENDSPIN_CMD_NEXT);
         else    play_ctx_at(s_play_index + 1);
         break;
     case UI_REMOTE_PREV:
-        if (play_denied()) break;
+        if (listen_denied()) break;
         if (ss) source_sendspin_command(SENDSPIN_CMD_PREVIOUS);
         else    play_ctx_at(s_play_index - 1);
         break;
@@ -3651,7 +3724,7 @@ static void ui_remote_apply(ui_remote_t cmd, int arg)
         if (s_np_vol) lv_slider_set_value(s_np_vol, arg, LV_ANIM_OFF);  // reflect on screen
         break;
     case UI_REMOTE_PLAY_RADIO: {
-        if (play_denied()) break;
+        if (listen_denied()) break;
         const config_t *c = config_store_get();
         if (c && arg >= 0 && (size_t)arg < c->webradio_count) {
             s_play_ctx = PLAY_CTX_NONE;  // a single stream, no next/previous
@@ -3698,7 +3771,7 @@ static void ui_remote_apply(ui_remote_t cmd, int arg)
         s_dl_phase = UI_DL_IDLE;
         break;
     case UI_REMOTE_PLAY_PATH: {
-        if (play_denied()) break;
+        if (listen_denied()) break;
         if (!s_remote_path[0]) break;
         char path[16 + LIB_PATH_MAX];
         snprintf(path, sizeof(path), "/sdcard/%s", s_remote_path);
@@ -3713,7 +3786,7 @@ static void ui_remote_apply(ui_remote_t cmd, int arg)
     }
     case UI_REMOTE_PLAY_PLAYLIST:
         // The gate comes first: playlist_start rewrites the playing snapshot.
-        if (play_denied()) break;
+        if (listen_denied()) break;
         if (s_remote_path[0]) {
             // A copy: the httpd task may stage the next command into
             // s_remote_path while this one reads the card.
@@ -4492,7 +4565,7 @@ static bool playlist_row_present(size_t i)
 // page changed the file since, and the tap does no SD access.
 static void on_playlist_track(lv_event_t *e)
 {
-    if (play_denied()) return;
+    if (listen_denied()) return;
     int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
     if (i < 0 || (size_t)i >= s_pl_track_count || !lib_alloc()) return;
     if (!playlist_row_present((size_t)i)) {
@@ -4706,7 +4779,7 @@ static void ma_open_library(ma_list_t kind)
 // and the daily limit apply like to any other play.
 static void ma_start_play(const char *uri, const char *start_uri, bool shuffle)
 {
-    if (play_denied()) return;
+    if (listen_denied()) return;
     if (net_state() != NET_STATE_CONNECTED) { toast(T(STR_WAITING_WIFI)); return; }
     // Music Assistant holds its stream while the device reports a local
     // source, so a local playback is stopped first. A running Music
@@ -5252,6 +5325,12 @@ static lv_obj_t *s_game_tbl_btn[10];  // table-picker chips, build_game_setup on
 #define GAME_TABLES_ALL 0x03FF        // all 10 tables enabled
 
 static bool     s_game_mode_leitner;
+// Forced revision (see revision_denied): the game screen asks REVISION_GOAL
+// questions of one table, with no score, no Leitner and no high score.
+static bool     s_game_mode_revision;
+static int      s_rev_table;          // table asked, latched when the screen opens
+static int      s_rev_done;           // questions solved so far
+static screen_builder_t s_rev_return; // screen to go back to
 static int      s_game_limit;         // 0 = endless, >0 = question limit per session
 static int      s_game_count;         // completed questions in session
 static uint8_t  s_game_leitner_boxes[100];
@@ -5275,7 +5354,14 @@ static void game_refresh(void)
     lv_label_set_text(s_game_q_lbl, q);
 
     char line[160];
-    if (s_game_mode_leitner) {
+    if (s_game_mode_revision) {
+        int current = s_rev_done + 1;
+        if (current > REVISION_GOAL) current = REVISION_GOAL;
+        char tbl[48];
+        snprintf(tbl, sizeof(tbl), T(STR_REV_TABLE_FMT), s_rev_table);
+        snprintf(line, sizeof(line), scr_w() > scr_h() ? "%s\n%d/%d" : "%s \xC2\xB7 %d/%d",
+                 tbl, current, REVISION_GOAL);
+    } else if (s_game_mode_leitner) {
         int mastered = 0;
         for (int i = 0; i < 100; i++) {
             if (s_game_leitner_boxes[i] == 5) mastered++;
@@ -5319,7 +5405,10 @@ static void game_refresh(void)
 static void game_new_question(void)
 {
     int a = 0, b = 0;
-    if (s_game_mode_leitner) {
+    if (s_game_mode_revision) {
+        a = s_rev_table;
+        b = revision_operand(s_game_b, esp_random());  // never the same twice in a row
+    } else if (s_game_mode_leitner) {
         static const int weights[6] = {10, 10, 5, 3, 2, 1};
         int total_weight = 0;
         for (int i = 0; i < 100; i++) {
@@ -5376,6 +5465,15 @@ static void game_advance_cb(lv_timer_t *t)
     (void)t;
     s_game_timer = NULL;  // one-shot: LVGL deletes it after this run
     if (s_active_builder == build_game) {
+        if (s_game_mode_revision && s_rev_done >= REVISION_GOAL) {
+            // Solved: the session opens and the child goes back to the screen
+            // of the refused tap, to tap again.
+            s_game_mode_revision = false;
+            rev_grant("solved");
+            show(s_rev_return ? s_rev_return : build_home);
+            toast(T(STR_REV_DONE));
+            return;
+        }
         if (s_game_mode_leitner && s_game_limit > 0) {
             s_game_count++;
             if (s_game_count >= s_game_limit) {
@@ -5419,6 +5517,7 @@ static void on_game_key(lv_event_t *e)
         if (atoi(s_game_input) == s_game_a * s_game_b) {
             int pts = (s_game_attempt == 0) ? 10 : 5;
             s_game_score += pts;
+            if (s_game_mode_revision) s_rev_done++;  // first or second try both count
             if (s_game_attempt == 0) {
                 s_game_streak++;
                 if (s_game_streak > s_game_max_streak) {
@@ -5437,8 +5536,9 @@ static void on_game_key(lv_event_t *e)
                     s_game_leitner_dirty = true;
                 }
             }
-            snprintf(fb, sizeof(fb), T(STR_CORRECT_FMT), pts);
-            if (!s_game_mode_leitner && s_game_score > s_game_best) {
+            if (s_game_mode_revision) snprintf(fb, sizeof(fb), "%s", LV_SYMBOL_OK);  // no points
+            else snprintf(fb, sizeof(fb), T(STR_CORRECT_FMT), pts);
+            if (!s_game_mode_leitner && !s_game_mode_revision && s_game_score > s_game_best) {
                 s_game_best = s_game_score;  // header follows live; NVS on back
                 snprintf(fb + strlen(fb), sizeof(fb) - strlen(fb), "  %s", T(STR_NEW_BEST));
             }
@@ -5470,7 +5570,7 @@ static void on_game_key(lv_event_t *e)
             lv_label_set_text(s_game_fb_lbl, fb);
             
             s_game_error_count++;
-            if (!s_game_mode_leitner && s_game_error_count > 3) {
+            if (!s_game_mode_leitner && !s_game_mode_revision && s_game_error_count > 3) {
                 if (s_game_best > config_store_get_highscore()) {
                     config_saved(config_store_set_highscore(s_game_best));
                 }
@@ -5499,6 +5599,11 @@ static void on_game_back(lv_event_t *e)
 {
     (void)e;
     if (s_game_timer) { lv_timer_delete(s_game_timer); s_game_timer = NULL; }
+    if (s_game_mode_revision) {  // given up: nothing granted, nothing saved
+        s_game_mode_revision = false;
+        show(s_rev_return ? s_rev_return : build_home);
+        return;
+    }
     if (!s_game_mode_leitner) {
         if (s_game_best > config_store_get_highscore()) {
             config_saved(config_store_set_highscore(s_game_best));
@@ -5526,6 +5631,7 @@ static void on_open_game(lv_event_t *e)
     s_game_max_streak = config_store_get_maxstreak();
     s_game_tables = 0;  // every session starts with nothing checked; the child picks
     s_game_mode_leitner = false;
+    s_game_mode_revision = false;  // a revision left by a kick or a nav request
     s_game_limit = 0;
     s_game_count = 0;
     config_store_get_leitner(s_game_leitner_boxes);
@@ -5596,6 +5702,40 @@ static void on_game_express(lv_event_t *e)
     s_game_count = 0;
     s_game_a = 0;  // force fresh question
     show(build_game);
+}
+
+// Put the game screen in revision mode. `ret` is where the child goes back.
+static void revision_prepare(screen_builder_t ret)
+{
+    if (s_game_timer) { lv_timer_delete(s_game_timer); s_game_timer = NULL; }
+    game_save_leitner_if_dirty();
+    s_rev_return = ret;
+    s_rev_table = rev_table_now();
+    s_rev_done = 0;
+    s_game_mode_revision = true;
+    s_game_mode_leitner = false;
+    s_game_limit = 0;
+    s_game_count = 0;
+    s_game_score = 0;
+    s_game_error_count = 0;
+    s_game_streak = 0;
+    s_game_a = 0;  // force a fresh question in build_game
+    s_game_b = 0;
+}
+
+// A listening was refused (revision_denied): open the questions.
+static void revision_open(void)
+{
+    // Already asking (a resume from the mini bar or an external button while
+    // the questions show): keep the progress and the return screen.
+    if (s_active_builder == build_game && s_game_mode_revision) {
+        toast(T(STR_REV_NEEDED));
+        return;
+    }
+    revision_prepare(s_active_builder);
+    ESP_LOGI(TAG, "revision: asked, table %d", s_rev_table);
+    show(build_game);
+    toast(T(STR_REV_NEEDED));
 }
 
 static void on_game_start(lv_event_t *e)
@@ -7112,7 +7252,7 @@ static bool fav_available(const config_favorite_t *f)
 // SD file gone) refuses with a toast instead of a silent failure.
 static void on_favorite_row(lv_event_t *e)
 {
-    if (play_denied()) return;
+    if (listen_denied()) return;
     int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
     const config_t *c = config_store_get();
     if (!c || i < 0 || (size_t)i >= c->favorite_count) return;
@@ -9294,9 +9434,11 @@ static void on_mini_pause(lv_event_t *e)
 {
     (void)e;
     if (source_sendspin_session_active()) {
+        if (!source_sendspin_active() && revision_denied()) return;  // resume = new listening
         source_sendspin_command(source_sendspin_active() ? SENDSPIN_CMD_PAUSE : SENDSPIN_CMD_PLAY);
     } else {
         if (generated_source_active()) return;
+        if (audio_is_paused() && revision_denied()) return;
         bool paused = !audio_is_paused();
         audio_set_paused(paused);
         if (paused) {
@@ -9924,6 +10066,7 @@ static const nav_screen_t NAV_SCREENS[] = {
     { "playlist_tracks",   build_playlist_tracks },  // the first playlist, see tick_nav_request
     { "game",              build_game_setup },
     { "game_play",         build_game },
+    { "revision",          build_game },         // same screen, forced revision mode
     { "tuner",             build_tuner },
     { "tuner_guitar",      build_tuner },        // same screen, guitar strings
     { "tuner_bass",        build_tuner },        // same screen, bass strings
@@ -10284,10 +10427,16 @@ static void tick_nav_request(void)
             }
         } else if (strcmp(name, "library_albums") == 0) {
             if (s_lib_artist[0] == '\0') strlcpy(name, "library_artists", sizeof(name));  // no artist chosen
+        } else if (strcmp(name, "revision") == 0) {
+            // The forced-revision screen as a refused tap opens it, whatever
+            // ui.revision says (remote screenshots). Back and success go home.
+            if (parental_blocked()) strlcpy(name, "home", sizeof(name));
+            else revision_prepare(build_home);
         } else if (strcmp(name, "game") == 0 || strcmp(name, "game_play") == 0) {
             if (parental_blocked()) {
                 strlcpy(name, "home", sizeof(name));   // quiet hours / daily limit: refuse, go home
             } else {
+                s_game_mode_revision = false;
                 if (s_game_timer) { lv_timer_delete(s_game_timer); s_game_timer = NULL; }
                 s_game_score = 0;                      // mimic on_open_game: fresh session
                 s_game_best = config_store_get_highscore();
@@ -10894,6 +11043,7 @@ static void tick_sendspin(void)
             // could not play anyway, the tuner holds the arbiter).
             source_sendspin_command(SENDSPIN_CMD_STOP);
         } else {
+            rev_grant("Music Assistant session");  // a remote start opens a session
             show(build_sendspin_playing);
         }
     } else if (!ss && s_ss_prev) {
@@ -11125,7 +11275,9 @@ static void tick_remote(void)
     if (s_remote_cmd >= 0) {
         int cmd = s_remote_cmd;
         s_remote_cmd = -1;
+        s_rev_remote = true;  // a web command is not gated by the revision
         ui_remote_apply((ui_remote_t)cmd, s_remote_arg);
+        s_rev_remote = false;
     }
 }
 
@@ -11598,6 +11750,7 @@ static void tick_1hz(void)
     // AFTER the alarm on purpose: if the alarm minute equals the window start,
     // the alarm fires first and the enter-edge skips the stop.
     tick_parental_block();
+    tick_revision();  // position not load-bearing
 }
 
 

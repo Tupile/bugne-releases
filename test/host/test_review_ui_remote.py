@@ -85,7 +85,7 @@ static void source_sendspin_title(char *o, size_t n) { strlcpy(o, "SsTitle", n);
 static void source_sendspin_artist(char *o, size_t n) { strlcpy(o, "SsArtist", n); }
 static void source_sendspin_progress(uint32_t *p, uint32_t *d) { *p = 1; *d = 2; }
 static void source_stream_title(char *o, size_t n) { strlcpy(o, "IcyNow", n); }
-static bool play_denied(void) { return denied; }
+static bool listen_denied(void) { return denied; }  // parental block, then forced revision
 enum { AUDIO_SOURCE_NONE, AUDIO_SOURCE_BEEP, AUDIO_SOURCE_TONE };
 static int arbiter_src;
 static int audio_arbiter_active(void) { return arbiter_src; }

@@ -113,6 +113,10 @@ void ui_stats_reset(void);
 // any task: it only sets a flag, the UI task applies it.
 void ui_usage_reset(void);
 
+// Forced times-table revision (ui.revision): the table of the week, 3 to 8,
+// or 0 when the option is off. Reads only; callable from any task.
+int ui_revision_table(void);
+
 // Agenda + weather data pushed by Home Assistant (POST /api/agenda). Safe
 // from any task: the data is copied and the UI task takes it on its next
 // tick. An empty structure clears what the device holds.

@@ -66,6 +66,9 @@ typedef enum {
     STR_GAME_REVISIONS,     // game setup: Leitner review mode chip
     STR_GAME_EXPRESS,       // game setup: express 20-question review chip
     STR_GAME_SESSION_DONE,  // toast: express session complete
+    STR_REV_TABLE_FMT,      // forced revision header: the table of the week
+    STR_REV_NEEDED,         // toast: questions to solve before listening
+    STR_REV_DONE,           // toast: solved, the child can pick a content
     STR_GAME_MASTERED_FMT,  // game header: mastered count in review mode
     STR_THEME,
     STR_THEME_LIGHT,

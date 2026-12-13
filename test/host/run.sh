@@ -70,6 +70,15 @@ gcc -std=c11 -Wall -Wextra -g \
 echo "=== running ==="
 "$OUT/test_usage"
 
+echo "=== building revision host tests ==="
+gcc -std=c11 -Wall -Wextra -g \
+    -I ../../components/ui/include \
+    -o "$OUT/test_revision" \
+    test_revision.c ../../components/ui/revision.c
+
+echo "=== running ==="
+"$OUT/test_revision"
+
 echo "=== building sleep_fade host tests ==="
 gcc -std=c11 -Wall -Wextra -g \
     -I ../../components/ui/include \

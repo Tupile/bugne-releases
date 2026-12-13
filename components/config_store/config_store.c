@@ -71,6 +71,7 @@ static void set_defaults(config_t *c)
     c->ui.dark = 1;    // dark: matches the look Bugne always had
     c->ui.accent = 0;  // blue
     c->ui.game = 1;    // times-tables game shown on home
+    c->ui.revision = 0;  // forced revision off
     c->ui.tuner = 1;   // instrument tuner shown on home
     c->ui.lyrics = 0;  // lyrics are unfiltered text: a parent turns them on
     c->ui.timer = 0;   // chrono tile hidden: existing configs see no change
@@ -283,6 +284,8 @@ static void load_from_json(config_t *c, const cJSON *root)
         if (cJSON_IsNumber(ac)) c->ui.accent = clampi(ac->valueint, 0, 4);
         const cJSON *gm = cJSON_GetObjectItemCaseSensitive(ui, "game");
         if (cJSON_IsNumber(gm)) c->ui.game = clampi(gm->valueint, 0, 1);
+        const cJSON *rv = cJSON_GetObjectItemCaseSensitive(ui, "revision");
+        if (cJSON_IsNumber(rv)) c->ui.revision = clampi(rv->valueint, 0, 1);
         const cJSON *tn = cJSON_GetObjectItemCaseSensitive(ui, "tuner");
         if (cJSON_IsNumber(tn)) c->ui.tuner = clampi(tn->valueint, 0, 1);
         const cJSON *ly = cJSON_GetObjectItemCaseSensitive(ui, "lyrics");
@@ -458,6 +461,7 @@ static esp_err_t save_to_disk(const config_t *c)
         !cJSON_AddNumberToObject(ui, "dark", c->ui.dark) ||
         !cJSON_AddNumberToObject(ui, "accent", c->ui.accent) ||
         !cJSON_AddNumberToObject(ui, "game", c->ui.game) ||
+        !cJSON_AddNumberToObject(ui, "revision", c->ui.revision) ||
         !cJSON_AddNumberToObject(ui, "tuner", c->ui.tuner) ||
         !cJSON_AddNumberToObject(ui, "lyrics", c->ui.lyrics) ||
         !cJSON_AddNumberToObject(ui, "timer", c->ui.timer) ||

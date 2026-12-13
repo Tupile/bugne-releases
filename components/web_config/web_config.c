@@ -994,13 +994,14 @@ static esp_err_t config_post(httpd_req_t *req)
         if (getpeername(httpd_req_to_sockfd(req), (struct sockaddr *)&addr, &alen) == 0) {
             inet_ntop(AF_INET6, &addr.sin6_addr, ips, sizeof(ips));
         }
-        ESP_LOGI(TAG, "config POST from %s, %u bytes, quiet %s, favorites %s, alarms %s, sunrise %s, daily_limit %s, panel %s", ips,
+        ESP_LOGI(TAG, "config POST from %s, %u bytes, quiet %s, favorites %s, alarms %s, sunrise %s, daily_limit %s, panel %s, revision %s", ips,
                  (unsigned)strlen(buf), strstr(buf, "\"quiet\"") ? "present" : "MISSING",
                  strstr(buf, "\"favorites\"") ? "present" : "MISSING",
                  strstr(buf, "\"alarms\"") ? "present" : "MISSING",
                  strstr(buf, "\"sunrise\"") ? "present" : "MISSING",
                  strstr(buf, "\"daily_limit\"") ? "present" : "MISSING",
-                 strstr(buf, "\"panel_invert\"") ? "present" : "MISSING");
+                 strstr(buf, "\"panel_invert\"") ? "present" : "MISSING",
+                 strstr(buf, "\"revision\"") ? "present" : "MISSING");
         cJSON *root = cJSON_Parse(buf);
         bool legacy_token = root && cJSON_HasObjectItem(root, "ha_token");
         bool ma_token = root && cJSON_HasObjectItem(root, "ma_token");
@@ -2099,6 +2100,8 @@ static esp_err_t status_get(httpd_req_t *req)
                   : 0;
         cJSON_AddNumberToObject(o, "usage_today_s", usage_today(today));
     }
+    // Table of the week of the forced revision, 0 when the option is off.
+    cJSON_AddNumberToObject(o, "revision_table", ui_revision_table());
     // Home Assistant pushes the agenda only when this field exists (older
     // firmware answers an unknown route with the captive-portal redirect) and
     // pushes again when it is false (data lost by a reboot, or gone stale).

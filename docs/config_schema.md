@@ -49,6 +49,7 @@ configuration:
     "dark": 1,
     "accent": 0,
     "game": 1,
+    "revision": 0,
     "tuner": 1,
     "lyrics": 0,
     "timer": 0,
@@ -109,6 +110,7 @@ configuration:
 | `ui.dark` | int | Theme mode: 0 light, 1 dark (default). |
 | `ui.accent` | int | Button/accent color, 0 to 4: 0 Blue (default), 1 Ocean, 2 Pink, 3 Forest, 4 Orange. |
 | `ui.game` | int | Times-tables game on the home screen: 1 shown (default), 0 hidden. |
+| `ui.revision` | int | Forced times-table revision: 0 off (default), 1 on. With 1, the child must solve 3 multiplications of the table of the week on the device before a new listening. The table (3 to 8) changes every Monday and is computed from the week number and the device id, the other operand is 3 to 9. Solving opens a session that lasts until 10 minutes without sound. A play started from the web page, Home Assistant or Music Assistant is not gated and opens a session too. The alarm always rings. Parental setting, web page only. |
 | `ui.tuner` | int | Instrument tuner on the home screen (experimental feature): 1 shown (default), 0 hidden. |
 | `ui.lyrics` | int | Lyrics button on the playing screens: 0 hidden (default), 1 shown. Lyrics come from lrclib.net and are not filtered, so this is a parental setting. With 1, the title and artist of a song are sent to lrclib.net when its lyrics are shown. |
 | `ui.timer` | int | Chrono tile (stopwatch and countdown timer) on the home screen: 0 hidden (default), 1 shown. Live-applied. |

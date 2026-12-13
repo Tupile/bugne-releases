@@ -120,6 +120,7 @@ typedef struct {
     int  dark;                 // 0 = light, 1 = dark (default)
     int  accent;               // button/accent color 0..4, see docs/config_schema.md
     int  game;                 // times-tables game on the home screen: 1 = shown (default)
+    int  revision;             // forced times-table revision before listening: 0 = off (default)
     int  tuner;                // instrument tuner on the home screen: 1 = shown (default)
     int  lyrics;               // lyrics button on the playing screens: 0 = hidden (default), parental lock
     int  timer;                // stopwatch / countdown timer tile on home: 0 = hidden (default)
