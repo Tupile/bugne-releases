@@ -6,10 +6,13 @@ reads the manifest only. It never reads the raw RSS.
 
 ## Location
 
-- One manifest per podcast, in internal flash:
-  `/littlefs/podcasts/<id>.json`, where `<id>` is the podcast `id` from the
-  config (see config_schema.md). The manifest is in flash, not on the SD card,
-  so the podcast list works without an SD card.
+- One manifest per podcast, where `<id>` is the podcast `id` from the config
+  (see config_schema.md):
+  - with an SD card mounted: `/sdcard/podcasts/.manifests/<id>.json`
+    (`<id>.json.bak` is the previous one, kept only while it is replaced);
+  - without a card: `/littlefs/podcasts/<id>.json` in internal flash, so the
+    podcast list works without an SD card. Internal flash is 1 MB in all.
+  A feed moves to the card at its next refresh with a card mounted.
 - One optional cover image per podcast, on the SD card:
   `/sdcard/podcasts/<folder>/cover.jpg`, where `<folder>` is the sanitized
   podcast title. The device downloads it after a refresh writes the manifest.

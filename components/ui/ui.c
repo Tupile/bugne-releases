@@ -10988,6 +10988,15 @@ static void tick_sd_presence(void)
     if ((int)source_sd_present() != s_sd_present_applied) {
         bool first = (s_sd_present_applied == -1);
         s_sd_present_applied = (int)source_sd_present();
+        // A card that was out during a config save kept the manifests of the
+        // podcasts deleted then, and a reused id would read them: prune now.
+        // Never on a config that failed to load (it lists the defaults only).
+        if (!first && s_sd_present_applied && config_store_loaded()) {
+            const config_t *c = config_store_get();
+            int ids[CFG_MAX_PODCASTS];
+            for (size_t i = 0; i < c->podcast_count; i++) ids[i] = c->podcasts[i].id;
+            podcast_prune_manifests(ids, c->podcast_count);
+        }
         if (!first && s_active_builder == build_home) show(build_home);
     }
 }

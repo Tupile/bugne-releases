@@ -2085,6 +2085,16 @@ static esp_err_t status_get(httpd_req_t *req)
     // A saved crash report is waiting in the coredump partition: one field so a
     // fleet check does not need a second request. Details: GET /api/coredump.
     cJSON_AddBoolToObject(o, "coredump", coredump_present());
+    // Internal flash filesystem (config, stats, podcast manifests): a full
+    // one makes writes fail, so it must be visible in one fleet request.
+    {
+        size_t fs_total = 0, fs_used = 0;
+        if (config_store_fs_usage(&fs_total, &fs_used) == ESP_OK) {
+            cJSON *fs = cJSON_AddObjectToObject(o, "fs");
+            cJSON_AddNumberToObject(fs, "total", (double)fs_total);
+            cJSON_AddNumberToObject(fs, "used", (double)fs_used);
+        }
+    }
     cJSON_AddNumberToObject(o, "rssi", rssi);
     cJSON_AddStringToObject(o, "ip", ip);
     // Daily usage consumed today (parental limit counter, listening + game

@@ -676,6 +676,11 @@ static esp_err_t mount_littlefs(void)
     return err;
 }
 
+esp_err_t config_store_fs_usage(size_t *total, size_t *used)
+{
+    return esp_littlefs_info(LFS_PARTITION, total, used);
+}
+
 esp_err_t config_store_init(void)
 {
     s_lock = xSemaphoreCreateMutex();

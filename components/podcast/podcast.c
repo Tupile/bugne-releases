@@ -96,10 +96,69 @@ static void sanitize_name(const char *in, char *out, size_t cap, const char *fal
     if (j == 0) strlcpy(out, fallback, cap);
 }
 
+// Where a manifest lives. With a card mounted: on the card. The 1 MB internal
+// LittleFS filled up with them (26 feeds were enough), and a full flash made
+// every refresh fail without a word. Without a card: internal flash, so
+// podcasts still work on a card-less device.
+#define MANIFEST_LFS_DIR "/littlefs/podcasts"
+#define MANIFEST_SD_DIR  "/sdcard/podcasts/.manifests"
+#define MANIFEST_PATH_MAX 80
+
+// Open podcast `id`'s manifest for reading, or NULL when there is none.
+// ONE order for every reader (the list, the same-feed check, the carry-over),
+// so they can never look at two different files:
+//   1. card mounted: the card copy;
+//   2. card mounted: its .bak, the old manifest of a swap cut by a power loss;
+//   3. the internal copy (no card, or a feed not refreshed since the card era).
+// The card copy wins over an internal one on purpose: a card-less refresh
+// writes an internal copy without the rows of downloaded episodes the feed
+// dropped, so "older but complete" is the better list once the card is back.
+static FILE *manifest_fopen(int id)
+{
+    char path[MANIFEST_PATH_MAX];
+    FILE *f = NULL;
+    if (source_sd_present()) {
+        snprintf(path, sizeof(path), MANIFEST_SD_DIR "/%d.json", id);
+        f = fopen(path, "r");
+        if (!f) {
+            snprintf(path, sizeof(path), MANIFEST_SD_DIR "/%d.json.bak", id);
+            f = fopen(path, "r");
+        }
+    }
+    if (!f) {
+        snprintf(path, sizeof(path), MANIFEST_LFS_DIR "/%d.json", id);
+        f = fopen(path, "r");
+    }
+    return f;
+}
+
+// Move a finished temp manifest into place. Internal flash: LittleFS rename
+// replaces the target atomically. Card: FatFs refuses to rename onto an
+// existing file, and remove-then-rename would leave NO manifest if power is
+// lost in between (the rows of downloaded episodes the feed dropped would be
+// gone for good). So the old one is parked as .bak, which manifest_fopen
+// reads when the manifest itself is missing.
+static bool manifest_promote(const char *tmp, const char *final, bool on_card)
+{
+    if (!on_card) return rename(tmp, final) == 0;
+    char bak[MANIFEST_PATH_MAX + 8];
+    snprintf(bak, sizeof(bak), "%s.bak", final);
+    bool parked = rename(final, bak) == 0;
+    if (!parked && errno == EEXIST) {  // a stale .bak next to a good manifest
+        remove(bak);
+        parked = rename(final, bak) == 0;
+    }
+    if (rename(tmp, final) == 0) {
+        remove(bak);  // also a .bak that was the only copy: it is replaced now
+        return true;
+    }
+    if (parked) rename(bak, final);
+    return false;
+}
+
 // Streaming manifest writer: episodes are written to the open file one at a time
 // (from the RSS parse callback), so the whole episode list is never held in RAM.
-// The manifest (small metadata) lives in internal flash so podcasts work without
-// an SD card. Only cached episode audio (cache_path) needs SD.
+// Only cached episode audio (cache_path) needs SD.
 typedef struct {
     FILE       *f;
     bool        header_written;
@@ -255,12 +314,11 @@ esp_err_t podcast_refresh_cancelable(int id, const char *name, const char *rss_u
         return ESP_ERR_NO_MEM;
     }
 
-    // Write to a temp file and rename on success, so a failed refresh never
-    // corrupts or truncates an existing manifest.
-    mkdir("/littlefs/podcasts", 0775);
-    char final_path[64], tmp_path[72];
-    snprintf(final_path, sizeof(final_path), "/littlefs/podcasts/%d.json", id);
-    snprintf(tmp_path, sizeof(tmp_path), "/littlefs/podcasts/%d.json.tmp", id);
+    // Write to a temp file and move it into place on success, so a failed
+    // refresh never corrupts or truncates an existing manifest.
+    char final_path[MANIFEST_PATH_MAX], tmp_path[MANIFEST_PATH_MAX + 8];
+    char lfs_path[MANIFEST_PATH_MAX];
+    snprintf(lfs_path, sizeof(lfs_path), MANIFEST_LFS_DIR "/%d.json", id);
 
     manifest_writer_t w = {0};
     w.name = name;
@@ -276,7 +334,24 @@ esp_err_t podcast_refresh_cancelable(int id, const char *name, const char *rss_u
     struct tm tm_utc;
     gmtime_r(&now, &tm_utc);
     strftime(w.generated_at, sizeof(w.generated_at), "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
-    w.f = fopen(tmp_path, "w");
+    // On the card when one is mounted. A card that cannot take the file
+    // (read-only, damaged) must not cost the refresh: internal flash then.
+    bool on_card = false;
+    if (source_sd_present()) {
+        mkdir("/sdcard/podcasts", 0775);
+        mkdir(MANIFEST_SD_DIR, 0775);
+        snprintf(final_path, sizeof(final_path), MANIFEST_SD_DIR "/%d.json", id);
+        snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", final_path);
+        w.f = fopen(tmp_path, "w");
+        on_card = w.f != NULL;
+        if (!on_card) ESP_LOGW(TAG, "podcast %d: cannot write on the card (errno %d), using internal flash", id, errno);
+    }
+    if (!w.f) {
+        mkdir(MANIFEST_LFS_DIR, 0775);
+        strlcpy(final_path, lfs_path, sizeof(final_path));
+        snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", final_path);
+        w.f = fopen(tmp_path, "w");
+    }
     if (!w.f) {
         ESP_LOGE(TAG, "cannot write %s", tmp_path);
         free(p); free(ybuf); free(w.seen);
@@ -329,22 +404,26 @@ esp_err_t podcast_refresh_cancelable(int id, const char *name, const char *rss_u
     bool good = net_ok && !w.failed && w.header_written && !transfer_stopped(cancel, deadline);
     // Position is load-bearing: after the parse (w.seen holds every cache_path the
     // feed emitted), while the array is still open and the OLD manifest is still
-    // readable at final_path (the rename is below). A refresh that failed for any
+    // readable (it is replaced below). A refresh that failed for any
     // other reason never gets here and keeps the old manifest whole, as before.
     if (good) mw_retain_dropped(&w, id);
     if (w.failed) good = false;
     if (good && fputs("]}", w.f) < 0) good = false;  // close the array + object
-    // fclose flushes: on a full LittleFS it is where the write actually fails, so
-    // a bad close must not promote a truncated manifest over the good one.
-    if (fclose(w.f) != 0) good = false;
+    // fclose flushes: on a full LittleFS or card it is where the write actually
+    // fails, so a bad close must not promote a truncated manifest over the good one.
+    bool stored = !w.failed;
+    if (fclose(w.f) != 0) { good = false; stored = false; }
+    // No silent failure: a full flash used to stop every refresh without a word.
+    if (!stored) ESP_LOGW(TAG, "podcast %d: manifest not saved, %s is full or failing",
+                          id, on_card ? "the card" : "internal flash");
     if (transfer_stopped(cancel, deadline)) good = false;
     if (good) {
-        // No remove() first: the manifest lives on LittleFS, whose rename replaces
-        // the target atomically. Removing it opened a power-loss window where
-        // neither the old nor the new manifest existed.
-        if (rename(tmp_path, final_path) == 0) {
+        if (manifest_promote(tmp_path, final_path, on_card)) {
             ret = ESP_OK;
-            ESP_LOGI(TAG, "manifest written: %d episodes", w.count);
+            ESP_LOGI(TAG, "manifest written: %d episodes%s", w.count, on_card ? " (card)" : "");
+            // The card copy is the manifest now: the internal one only takes
+            // room. Best effort, a leftover is never read while the card is in.
+            if (on_card) remove(lfs_path);
             // The feed's artwork, once the manifest is safely in place: it is a
             // nicety, so it must never be able to cost us the episode list. A
             // cancel landing here (any new request sets the flag) leaves the
@@ -610,9 +689,7 @@ esp_err_t podcast_download_episode(const podcast_episode_t *ep, int skip_seconds
 // array. Returns NULL if there is no manifest or no episodes array.
 static FILE *manifest_open_array(int id)
 {
-    char path[64];
-    snprintf(path, sizeof(path), "/littlefs/podcasts/%d.json", id);
-    FILE *f = fopen(path, "r");
+    FILE *f = manifest_fopen(id);
     if (!f) return NULL;
     // Find the "episodes" key. A value can never contain the bytes "episodes"
     // (a closing JSON quote is preceded by the string content, and escaping makes
@@ -683,9 +760,7 @@ static int manifest_next_object(FILE *f, char *buf, size_t bufsz)
 // unreadable or unrecognizable header counts as "not the same feed".
 static bool manifest_same_feed(int id, const char *rss_url, char *buf, size_t bufsz)
 {
-    char path[64];
-    snprintf(path, sizeof(path), "/littlefs/podcasts/%d.json", id);
-    FILE *f = fopen(path, "r");
+    FILE *f = manifest_fopen(id);
     if (!f) return false;
     size_t n = fread(buf, 1, bufsz - 1, f);
     fclose(f);  // read-only
@@ -939,10 +1014,12 @@ size_t podcast_manifest_count(int id)
 
 // ---- Channel artwork ----
 
-int podcast_prune_manifests(const int *ids, size_t n)
+// Remove from `dir` every manifest whose id is not in `ids`. On the card a
+// manifest can also be a "<id>.json.bak" left by a cut swap.
+static int prune_dir(const char *dir, const int *ids, size_t n, bool with_bak)
 {
-    DIR *d = opendir("/littlefs/podcasts");
-    if (!d) return 0;  // no podcast was ever refreshed
+    DIR *d = opendir(dir);
+    if (!d) return 0;  // no podcast was ever refreshed here
     int removed = 0;
     struct dirent *e;
     while ((e = readdir(d))) {
@@ -952,16 +1029,25 @@ int podcast_prune_manifests(const int *ids, size_t n)
         if (*p < '0' || *p > '9') continue;
         char *end;
         long id = strtol(p, &end, 10);
-        if (strcmp(end, ".json") != 0) continue;
+        if (strcmp(end, ".json") != 0 && !(with_bak && strcmp(end, ".json.bak") == 0)) continue;
         bool keep = false;
         for (size_t i = 0; i < n && !keep; i++) keep = (ids[i] == id);
         if (keep) continue;
-        char path[64 + sizeof(e->d_name)];
-        snprintf(path, sizeof(path), "/littlefs/podcasts/%s", e->d_name);
+        char path[MANIFEST_PATH_MAX + sizeof(e->d_name)];
+        snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
         if (remove(path) == 0) removed++;
         else ESP_LOGW(TAG, "prune: cannot remove %s (errno %d)", path, errno);
     }
     closedir(d);
+    return removed;
+}
+
+int podcast_prune_manifests(const int *ids, size_t n)
+{
+    int removed = prune_dir(MANIFEST_LFS_DIR, ids, n, false);
+    // A card that is out keeps its copies: the next prune with the card in
+    // (boot, config save, card inserted) takes them.
+    if (source_sd_present()) removed += prune_dir(MANIFEST_SD_DIR, ids, n, true);
     if (removed) ESP_LOGI(TAG, "pruned %d manifest(s) of deleted podcasts", removed);
     return removed;
 }

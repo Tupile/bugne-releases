@@ -18,6 +18,7 @@ static int fail_dir_read, dir_calls, fail_dir_close, stat_calls;
 static const char *fail_close_path, *cancel_close_path, *fail_write_path;
 static bool fail_remove_final, fail_rename_final, fail_input_close;
 static bool sd_absent;
+static const char *fail_rename_to, *fail_open_path;
 int lot23_alloc_calls, lot23_alloc_fail_nth;
 static struct {
     FILE *f;
@@ -42,6 +43,10 @@ static FILE *test_fopen(const char *path, const char *mode)
 {
     char p[512];
     mapped(path, p, sizeof(p));
+    if (fail_open_path && strchr(mode, 'w') && strstr(path, fail_open_path)) {
+        errno = EROFS;
+        return NULL;
+    }
     FILE *f = fopen(p, mode);
     if (!f) return NULL;
     for (int i = 0; i < 16; i++) {
@@ -118,6 +123,12 @@ static int test_rename(const char *from, const char *to)
     mapped(from, a, sizeof(a));
     mapped(to, b, sizeof(b));
     if (fail_rename_final) { errno = EIO; return -1; }
+    // Fails once, and only a move OF a temp file: the swap's own way back
+    // (the .bak renamed onto the same target) must still work.
+    if (fail_rename_to && strcmp(to, fail_rename_to) == 0 && strstr(from, ".tmp")) {
+        errno = EIO;
+        return -1;
+    }
     if (strncmp(to, "/sdcard/", 8) == 0 && access(b, F_OK) == 0) {
         errno = EEXIST;
         return -1;
@@ -302,6 +313,9 @@ FILE *source_sd_create(const char *rel)
     return test_fopen(path, "wb");
 }
 
+// Where the manifests live when a card is mounted.
+#define CARD_M "/sdcard/podcasts/.manifests"
+
 static void put(const char *path, const void *data, size_t size)
 {
     FILE *f = test_fopen(path, "wb");
@@ -340,6 +354,7 @@ static void reset(void)
     sd_absent = false;
     lot23_alloc_calls = lot23_alloc_fail_nth = 0;
     fail_remove_final = fail_rename_final = false;
+    fail_rename_to = fail_open_path = NULL;
     memset(&net, 0, sizeof(net));
     net.body = (const char *)audio;
     net.len = sizeof(audio);
@@ -349,6 +364,10 @@ static void reset(void)
     test_remove("/sdcard/podcasts/Feed/cover.jpg.part");
     put("/sdcard/audio.mp3", "old", 3);
     put("/littlefs/podcasts/7.json", "old-manifest", 12);
+    // Every refresh test starts from the legacy state: an internal copy only.
+    test_remove(CARD_M "/7.json");
+    test_remove(CARD_M "/7.json.bak");
+    test_remove(CARD_M "/7.json.tmp");
 }
 
 static const podcast_episode_t episode = {
@@ -429,6 +448,8 @@ static void failed_refresh(esp_err_t expected)
     fail_close_path = cancel_close_path = NULL;
     matches("/littlefs/podcasts/7.json", "old-manifest", 12);
     assert(!exists("/littlefs/podcasts/7.json.tmp"));
+    assert(!exists(CARD_M "/7.json") && !exists(CARD_M "/7.json.tmp"));
+    assert(!exists(CARD_M "/7.json.bak"));
     assert(!exists("/sdcard/podcasts/Feed/cover.jpg.part"));
     assert(net.inits == net.cleanups);
 }
@@ -568,7 +589,8 @@ static void old_manifest(const char *episodes)
 // (the reader ignores it, like cached) nor the order of the entries.
 static const char *manifest_text(void)
 {
-    FILE *f = test_fopen("/littlefs/podcasts/7.json", "rb");
+    FILE *f = test_fopen(exists(CARD_M "/7.json") ? CARD_M "/7.json"
+                                                  : "/littlefs/podcasts/7.json", "rb");
     assert(f);
     size_t n = test_fread(mbuf, 1, sizeof(mbuf) - 1, f);
     mbuf[n] = '\0';
@@ -588,6 +610,7 @@ static void refresh_ok(void)
 {
     assert(podcast_refresh_cancelable(7, "Feed", "http://fixture/rss", &cancelled) == ESP_OK);
     assert(!exists("/littlefs/podcasts/7.json.tmp"));
+    assert(!exists(CARD_M "/7.json.tmp") && !exists(CARD_M "/7.json.bak"));
 }
 
 static void test_retention(void)
@@ -765,6 +788,152 @@ static void test_retention(void)
     free(eps);
 }
 
+static void card_file(const char *path, const char *rss_url, const char *episodes)
+{
+    static char cbuf[4096];
+    test_mkdir(CARD_M, 0700);  // may exist already
+    int n = snprintf(cbuf, sizeof(cbuf), "{\"schema_version\":1,\"podcast_title\":\"Feed\","
+                     "\"rss_url\":\"%s\",\"generated_at\":\"T\",\"episodes\":[%s]}",
+                     rss_url, episodes);
+    assert(n > 0 && n < (int)sizeof(cbuf));
+    put(path, cbuf, (size_t)n);
+}
+
+static bool file_has(const char *path, const char *needle)
+{
+    static char fbuf[8192];
+    FILE *f = test_fopen(path, "rb");
+    assert(f);
+    size_t n = test_fread(fbuf, 1, sizeof(fbuf) - 1, f);
+    fbuf[n] = '\0';
+    assert(test_fclose(f) == 0);
+    return strstr(fbuf, needle) != NULL;
+}
+
+// A card-era start: nothing in internal flash, nothing on the card.
+static void card_setup(void)
+{
+    refresh_setup();
+    assert(test_remove("/littlefs/podcasts/7.json") == 0);
+}
+
+// Manifests live on the SD card when one is mounted: the 1 MB internal flash
+// filled up with them. The internal folder stays the home of a card-less device.
+static void test_card_manifests(void)
+{
+    podcast_episode_t *eps;
+    size_t n;
+    put(FEED_DIR "/Gone.mp3", "x", 1);
+    put(FEED_DIR "/Kept.mp3", "x", 1);
+
+    // Card mounted: the manifest is written to the card, and the legacy internal
+    // copy is removed (that is what frees the internal flash).
+    refresh_setup();
+    refresh_ok();
+    assert(exists(CARD_M "/7.json"));
+    assert(!exists("/littlefs/podcasts/7.json"));
+    n = read_eps(&eps);
+    assert(n == 1 && strcmp(eps[0].title, "Episode") == 0);
+    free(eps);
+    assert(podcast_manifest_count(7) == 1);
+
+    // The card copy is the old manifest of the next refresh: retained rows carry
+    // over from it, and the swap leaves no .bak behind.
+    card_setup();
+    card_file(CARD_M "/7.json", "http://fixture/rss", OLD_EP("Gone"));
+    refresh_ok();
+    n = read_eps(&eps);
+    assert(n == 2 && strcmp(eps[1].title, "Gone") == 0 && eps[1].cached);
+    free(eps);
+
+    // With a card mounted its copy wins over an internal one (a leftover the
+    // removal missed), for the list AND for the carry-over.
+    card_setup();
+    card_file(CARD_M "/7.json", "http://fixture/rss", OLD_EP("Gone"));
+    card_file("/littlefs/podcasts/7.json", "http://fixture/rss", OLD_EP("Kept"));
+    n = read_eps(&eps);
+    assert(n == 1 && strcmp(eps[0].title, "Gone") == 0);
+    free(eps);
+    refresh_ok();
+    assert(file_has(CARD_M "/7.json", "Gone") && !file_has(CARD_M "/7.json", "Kept"));
+    assert(!exists("/littlefs/podcasts/7.json"));
+
+    // The same-feed check and the carry-over read the SAME file. Here the card
+    // copy belongs to a deleted podcast whose id was reused while the card was
+    // out, and the internal copy is the new feed's: nothing may be grafted.
+    card_setup();
+    card_file(CARD_M "/7.json", "http://other/rss", OLD_EP("Gone"));
+    card_file("/littlefs/podcasts/7.json", "http://fixture/rss", "");
+    refresh_ok();
+    n = read_eps(&eps);
+    assert(n == 1 && strcmp(eps[0].title, "Episode") == 0);
+    free(eps);
+    assert(!file_has(CARD_M "/7.json", "Gone"));
+
+    // Power cut in the middle of a swap: only the .bak is left. It is read, it
+    // feeds the carry-over, and the next refresh cleans it up.
+    card_setup();
+    card_file(CARD_M "/7.json.bak", "http://fixture/rss", OLD_EP("Gone"));
+    n = read_eps(&eps);
+    assert(n == 1 && strcmp(eps[0].title, "Gone") == 0);
+    free(eps);
+    refresh_ok();
+    n = read_eps(&eps);
+    assert(n == 2 && strcmp(eps[1].title, "Gone") == 0);
+    free(eps);
+
+    // A stale .bak next to a good manifest does not block the swap.
+    card_setup();
+    card_file(CARD_M "/7.json", "http://fixture/rss", OLD_EP("Gone"));
+    put(CARD_M "/7.json.bak", "stale", 5);
+    refresh_ok();
+    n = read_eps(&eps);
+    assert(n == 2);
+    free(eps);
+
+    // The new manifest cannot be moved into place: the old one comes back whole.
+    card_setup();
+    card_file(CARD_M "/7.json", "http://fixture/rss", OLD_EP("Gone"));
+    fail_rename_to = CARD_M "/7.json";
+    assert(podcast_refresh_cancelable(7, "Feed", "http://fixture/rss", &cancelled) == ESP_FAIL);
+    fail_rename_to = NULL;
+    assert(!exists(CARD_M "/7.json.tmp") && !exists(CARD_M "/7.json.bak"));
+    n = read_eps(&eps);
+    assert(n == 1 && strcmp(eps[0].title, "Gone") == 0);
+    free(eps);
+
+    // No card: the refresh writes the internal copy and leaves the card alone.
+    // The list comes from the internal copy while the card is out, and from the
+    // card copy (older, but with its downloaded rows) once it is back.
+    card_setup();
+    card_file(CARD_M "/7.json", "http://fixture/rss", OLD_EP("Gone"));
+    sd_absent = true;
+    refresh_ok();
+    assert(exists("/littlefs/podcasts/7.json"));
+    n = read_eps(&eps);
+    assert(n == 1 && strcmp(eps[0].title, "Episode") == 0);
+    free(eps);
+    sd_absent = false;
+    assert(file_has(CARD_M "/7.json", "Gone") && !file_has(CARD_M "/7.json", "Episode"));
+    n = read_eps(&eps);
+    assert(n == 1 && strcmp(eps[0].title, "Gone") == 0);
+    free(eps);
+
+    // A card that cannot be written (read-only, full directory): the refresh
+    // falls back to the internal copy instead of failing.
+    card_setup();
+    fail_open_path = ".manifests/7.json.tmp";
+    refresh_ok();
+    fail_open_path = NULL;
+    assert(exists("/littlefs/podcasts/7.json") && !exists(CARD_M "/7.json"));
+    n = read_eps(&eps);
+    assert(n == 1);
+    free(eps);
+
+    assert(test_remove(FEED_DIR "/Gone.mp3") == 0);
+    assert(test_remove(FEED_DIR "/Kept.mp3") == 0);
+}
+
 // Collision suffixes must not move with the feed. A same-title pair (and an
 // untitled episode) keep their cache_path when a new episode is published
 // ahead of them: a position-based suffix moved, so the downloaded file was
@@ -835,6 +1004,8 @@ static void test_manifest_count(void)
     mapped("/littlefs/podcasts", dir, sizeof(dir));
     clean_tree(dir);
     assert(test_mkdir("/littlefs/podcasts", 0700) == 0);
+    mapped(CARD_M, dir, sizeof(dir));
+    clean_tree(dir);
     assert(podcast_manifest_count(7) == 0); // No manifest
 
     old_manifest("");
@@ -856,6 +1027,10 @@ static void test_prune_manifests(void)
     mapped("/littlefs/podcasts", dir, sizeof(dir));
     clean_tree(dir);
     assert(test_mkdir("/littlefs/podcasts", 0700) == 0);
+
+    char card[512];
+    mapped(CARD_M, card, sizeof(card));
+    clean_tree(card);
 
     put("/littlefs/podcasts/3.json", "", 0);
     put("/littlefs/podcasts/7.json", "", 0);
@@ -890,6 +1065,23 @@ static void test_prune_manifests(void)
     clean_tree(dir);
     assert(podcast_prune_manifests(ids, 2) == 0);
     assert(test_mkdir("/littlefs/podcasts", 0700) == 0);
+
+    // The card folder is pruned too, its swap leftovers included. Not while the
+    // card is out: its copies wait for the next prune with the card mounted.
+    assert(test_mkdir(CARD_M, 0700) == 0);
+    put(CARD_M "/3.json", "", 0);
+    put(CARD_M "/7.json", "", 0);
+    put(CARD_M "/7.json.bak", "", 0);
+    put(CARD_M "/8.json.bak", "", 0);
+    put(CARD_M "/3.json.tmp", "", 0);
+    sd_absent = true;
+    assert(podcast_prune_manifests(ids, 2) == 0);
+    assert(exists(CARD_M "/7.json"));
+    sd_absent = false;
+    assert(podcast_prune_manifests(ids, 2) == 3);
+    assert(exists(CARD_M "/3.json") && exists(CARD_M "/3.json.tmp"));
+    assert(!exists(CARD_M "/7.json") && !exists(CARD_M "/7.json.bak"));
+    assert(!exists(CARD_M "/8.json.bak"));
 }
 
 int main(void)
@@ -909,11 +1101,12 @@ int main(void)
     test_refresh();
     test_cache_scan();
     test_retention();
+    test_card_manifests();
     test_stable_collision_suffix();
     test_prune_manifests();
     test_manifest_count();
     reset();
     clean_tree(root);
-    puts("podcast_lot23: storage faults, trim, cache scan, refresh cancellation, retention and manifest prune passed");
+    puts("podcast_lot23: storage faults, trim, cache scan, refresh cancellation, retention, card manifests and manifest prune passed");
     return 0;
 }

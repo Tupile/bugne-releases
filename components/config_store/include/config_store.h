@@ -302,6 +302,10 @@ esp_err_t config_store_set_usage(uint32_t date, uint32_t seconds);
 // (excluding the null) if out_len is not NULL.
 esp_err_t config_store_read_json(char *buf, size_t size, size_t *out_len);
 
+// Size and used bytes of the internal LittleFS partition (config, stats,
+// podcast manifests). Used space near the total means writes start to fail.
+esp_err_t config_store_fs_usage(size_t *total, size_t *used);
+
 // Validate JSON text against schema v1, then persist and apply it as the new
 // configuration. Returns ESP_ERR_INVALID_ARG on parse or schema failure.
 esp_err_t config_store_write_json(const char *json);
