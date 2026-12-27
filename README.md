@@ -147,8 +147,22 @@ builds with ESP-IDF 6.1. The implemented feature set:
 **Music Assistant and Home Assistant**
 
 - Music Assistant finds the device over mDNS as a Sendspin player. The
-  now-playing screen shows the title, the artist and the progress. A drag on
-  the progress bar seeks the session when the server offers seek.
+  now-playing screen shows the title, the artist, the cover and the progress.
+  A drag on the progress bar seeks the session when the server offers seek.
+- Sendspin runs on the sendspin-cpp library 0.10.0, the encrypted version of
+  the protocol. It needs Music Assistant 2.11 or newer. There is no pairing
+  step: Music Assistant accepts the device by itself. The link is encrypted,
+  not authenticated, so any Sendspin server on the network can play on it.
+- Stop on the device leaves the group: the other grouped players keep
+  playing.
+- Updating from v1.32 or older: the device makes its own key on the first
+  boot, and Music Assistant then lists it as a new player. The old player
+  stays, unavailable. After the update, give the accounts access to the new
+  player, delete the old one in Music Assistant, and check the entity names
+  in Home Assistant (the new entities can get a `_2` suffix).
+- With a Music Assistant address and an account token (web Settings tab),
+  the Jukebox tile browses the artists, albums, tracks, playlists and genres
+  of that account and plays them on the device.
 - The device publishes an `_bugne._tcp` mDNS service with the TXT records `id`,
   `version` and `name`.
 - The whole HTTP API accepts stateless HTTP Basic authentication, so Home
