@@ -47,7 +47,7 @@ dependencies:
       type: service
     version: 0.5.3
   espressif/esp_audio_codec:
-    component_hash: a5b9275af74247e3ce536d16a7080e4d77207a185b63e1bea368eb4d57176c2b
+    component_hash: 97643cfbc71e68b2bbf6aeaf91d1a5e385ece2accf94660710584c985dd3e1fc
     dependencies:
     - name: idf
       require: private
@@ -55,7 +55,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 2.6.2
+    version: 2.7.0
   espressif/esp_codec_dev:
     component_hash: 4779f31a3ba3f9b38aee1afe6ccb9ba8f6108dc3a6e77d39d7d714e9a215371b
     dependencies:
@@ -115,7 +115,7 @@ dependencies:
       type: service
     version: 1.1.1
   espressif/esp_lvgl_port:
-    component_hash: d6e8ea2e84d1042dcec295222b9d3c33ee939f5093e4881c0ab5d7873471d1b5
+    component_hash: d16fdafdd68b6bd55f824fe8b63ccfad459c67edb00442c495666afaf462951b
     dependencies:
     - name: idf
       require: private
@@ -127,7 +127,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 2.9.2
+    version: 2.9.3
   espressif/esp_websocket_client:
     component_hash: dc00233af846f3a744ada283a300e0d586040aadc3ee67361645ecdce4523672
     dependencies:
@@ -139,7 +139,7 @@ dependencies:
       type: service
     version: 1.8.0
   espressif/mdns:
-    component_hash: 2fa43caa78cc170842255bc7bf71f306bc815cae12e9496bfb12372423019ac7
+    component_hash: 29c9a54a0ac5bc47ef6bc6fad0e25562e93e4daba858a9742b7a8e3c3077503f
     dependencies:
     - name: idf
       require: private
@@ -147,7 +147,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.15.1
+    version: 1.16.1
   idf:
     source:
       type: idf
@@ -163,7 +163,7 @@ dependencies:
       type: service
     version: 1.23.4
   lvgl/lvgl:
-    component_hash: 7d82410747bbfb319531449749e940f440f8414f041f9eaba13f0d1dd7f58cdd
+    component_hash: 86513f796e0ea4ffdff9f59463996e174aa76ffcd45ff2456f425db0ef6c722b
     dependencies:
     - name: espressif/freetype
       registry_url: https://components.espressif.com
@@ -192,7 +192,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 9.6.0~1
+    version: 9.6.1
   sendspin/sendspin-cpp:
     component_hash: 3ec929055a8953390c29649d9b3a0a47b60fb6d0a858bd5d6a12e78cfd8c4bb5
     dependencies:
@@ -236,6 +236,6 @@ direct_dependencies:
 - joltwallet/littlefs
 - lvgl/lvgl
 - sendspin/sendspin-cpp
-manifest_hash: fd91f7c72c55edd36bba0d26daf76e21bbc0758f86bfe228ca9f69b292679ae3
+manifest_hash: 66c05015a362b91fb33c77b16e8ff6c4be3ff01c08d0d3af6efb721439030de9
 target: esp32s3
 version: 3.0.0

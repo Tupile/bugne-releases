@@ -1,5 +1,5 @@
 # External dependencies for Bugne, resolved by the IDF component manager.
-# Versions confirmed against the ESP Component Registry on 2026-12-05.
+# Versions confirmed against the ESP Component Registry on 2026-12-22.
 # Single-file libraries (dr_mp3, dr_flac, minimp4, yxml) are vendored into
 # their own component directories, so they are not listed here. qrcodegen
 # ships inside lvgl.
@@ -22,16 +22,16 @@ dependencies:
   # this component's own M4A parser does not handle), so only the raw AAC frame
   # decoder is used here.
   espressif/esp_audio_codec:
-    version: "^2.6.2"
+    version: "^2.7.0"
 
   # UI toolkit. Pinned to the 9.x line: the v8 and v9 APIs differ.
   lvgl/lvgl:
-    version: "^9.6.0"
+    version: "^9.6.1"
 
   # LVGL-to-esp_lcd glue, plus the ILI9341 panel and FT5x06/FT6x36 touch drivers.
   # (FT6336 is FT6x36, handled by the ft5x06 driver.)
   espressif/esp_lvgl_port:
-    version: "^2.9.2"
+    version: "^2.9.3"
   espressif/esp_lcd_ili9341:
     version: "^2.1.0"
   espressif/esp_lcd_touch_ft5x06:
@@ -50,7 +50,7 @@ dependencies:
 
   # mDNS for bugne-XXXX.local and Sendspin discovery.
   espressif/mdns:
-    version: "^1.15.1"
+    version: "^1.16.1"
 
   # Sendspin player protocol. Highest-risk dependency: pre-1.0 and tracks the
   # Music Assistant protocol. Pinned to an exact version on purpose.
