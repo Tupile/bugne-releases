@@ -494,6 +494,7 @@ for t in test_review_playback_worker.py \
          test_review_net.py \
          test_review_ha_tls.py \
          test_review_source_stream_utils.py \
+         test_review_sendspin_api.py \
          test_lot4_config_transactions.py; do
     echo "--- $t"
     python3 "$t"

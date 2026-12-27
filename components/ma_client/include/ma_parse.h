@@ -86,8 +86,11 @@ bool ma_split_feed(ma_split_t *s, const char *data, size_t n, ma_obj_cb cb, void
 bool ma_item_from_json(const char *obj, ma_item_t *out);
 
 // Player choice among the objects of players/all. Feed every object, then
-// read the result. Order of preference: id == "up" + device id in lower
-// case, then name == the Sendspin name, then the only player returned.
+// read the result. A player reported unavailable is ignored. Order of
+// preference: the Sendspin client id (may be empty: rule skipped) as the
+// player id or as device_info.identifiers.uuid, then
+// id == "up" + device id in lower case, then name == the Sendspin name, then
+// the only player returned.
 typedef struct {
     char id[MA_PLAYER_ID_MAX];
     int  rank;
@@ -95,7 +98,8 @@ typedef struct {
 } ma_pick_t;
 
 void ma_pick_init(ma_pick_t *p);
-void ma_pick_feed(ma_pick_t *p, const char *obj, const char *device_id, const char *name);
+void ma_pick_feed(ma_pick_t *p, const char *obj, const char *device_id, const char *name,
+                  const char *client_id);
 bool ma_pick_result(const ma_pick_t *p, char *out, size_t size);
 
 // True when no '{' or '[' of `json` nests deeper than max_depth (strings

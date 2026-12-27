@@ -3,5 +3,5 @@
 idf_component_register(
     SRCS "ma_parse.c" "ma_fetch.c"
     INCLUDE_DIRS "include"
-    PRIV_REQUIRES config_store board decode http_util esp_http_client esp-tls mbedtls espressif__cjson
+    PRIV_REQUIRES config_store board decode source_sendspin http_util esp_http_client esp-tls mbedtls espressif__cjson
 )

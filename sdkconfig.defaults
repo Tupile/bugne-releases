@@ -81,8 +81,9 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 # 8 KB task stack can no longer be created in internal RAM (ESP_ERR_HTTPD_TASK).
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 
-# Task stacks in PSRAM (xTaskCreateWithCaps): used by the Sendspin worker and
-# the stream reader task. Only tasks that never call flash APIs (NVS, LittleFS,
+# Task stacks in PSRAM (xTaskCreateWithCaps): used by the stream reader task
+# (the Sendspin worker left it with library 0.10.0: it writes NVS). Only
+# tasks that never call flash APIs (NVS, LittleFS,
 # OTA) may do this: flash writes disable the cache, and a PSRAM stack is
 # unreachable without it. Pinned here because the generated sdkconfig had it
 # while sdkconfig.defaults did not, so a clean build would silently lose it.
@@ -134,7 +135,7 @@ CONFIG_ESP_COREDUMP_MAX_TASKS_NUM=4
 # port nobody is watching.
 CONFIG_ESP_COREDUMP_LOGS=n
 # Reserved internal (DRAM) stack for the dump writer, pinned explicitly: several
-# of our tasks run on PSRAM stacks (sendspin, stream_rd, tuner, lib_scan) and
+# of our tasks run on PSRAM stacks (stream_rd, tuner, lib_scan) and
 # writing flash disables the cache, so a dump from one of those tasks CANNOT run
 # on the crashing task's own stack. IDF derives this from
 # FREERTOS_TASK_CREATE_ALLOW_EXT_MEM; setting the size here keeps the ~1.8 KB

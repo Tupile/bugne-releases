@@ -242,17 +242,34 @@ void ma_pick_init(ma_pick_t *p)
     memset(p, 0, sizeof(*p));
 }
 
-void ma_pick_feed(ma_pick_t *p, const char *obj, const char *device_id, const char *name)
+void ma_pick_feed(ma_pick_t *p, const char *obj, const char *device_id, const char *name,
+                  const char *client_id)
 {
     cJSON *o = obj ? cJSON_Parse(obj) : NULL;
     char id[MA_PLAYER_ID_MAX], pname[MA_NAME_MAX];
-    if (cJSON_IsObject(o) && get_str(o, "player_id", id, sizeof(id), true)) {
-        p->count++;
+    // A player the server reports unavailable is never picked: after a
+    // library update the old player of this device can still be listed, dead,
+    // under the same name. It still counts, so that the "only player" guess
+    // is not made on a stranger while this device's own player is down.
+    bool dead = cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "available"));
+    if (cJSON_IsObject(o) && get_str(o, "player_id", id, sizeof(id), true)) p->count++;
+    else dead = true;  // not a player object: nothing to rank
+    if (!dead) {
         char want[MA_PLAYER_ID_MAX];
         size_t n = (size_t)snprintf(want, sizeof(want), "up%s", device_id ? device_id : "");
         for (size_t i = 0; i < n && i < sizeof(want); i++) want[i] = (char)tolower((unsigned char)want[i]);
         int rank = 1;
-        if (device_id && device_id[0] && !strcmp(id, want)) rank = 3;
+        // Music Assistant 2.11 gives a Bugne its own player id ("pl...") and
+        // keeps the Sendspin client id in device_info.identifiers.uuid (bench,
+        // 2026-12-27). Some clients have the client id as the player id.
+        const cJSON *ids = cJSON_GetObjectItemCaseSensitive(
+            cJSON_GetObjectItemCaseSensitive(o, "device_info"), "identifiers");
+        const cJSON *uuid = cJSON_GetObjectItemCaseSensitive(ids, "uuid");
+        bool is_me = client_id && client_id[0] &&
+                     (!strcmp(id, client_id) ||
+                      (cJSON_IsString(uuid) && !strcmp(uuid->valuestring, client_id)));
+        if (is_me) rank = 4;
+        else if (device_id && device_id[0] && !strcmp(id, want)) rank = 3;
         else if (name && name[0] && get_str(o, "name", pname, sizeof(pname), true) && !strcmp(pname, name)) rank = 2;
         if (rank > p->rank) {
             p->rank = rank;

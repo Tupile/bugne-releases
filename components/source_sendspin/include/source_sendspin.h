@@ -57,6 +57,11 @@ void source_sendspin_seek(uint32_t position_ms);
 // keep the progress bar read-only then.
 uint32_t source_sendspin_seek_max(void);
 
+// The Sendspin client id of this device (43 characters since library 0.10.0:
+// the public key, which Music Assistant uses as the player id). Empty until
+// the client has started. Returns the length written.
+size_t source_sendspin_client_id(char *buf, size_t size);
+
 #ifdef __cplusplus
 }
 #endif

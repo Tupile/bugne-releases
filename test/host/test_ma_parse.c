@@ -271,33 +271,101 @@ static void test_pick(void)
     CHECK(!ma_pick_result(&p, id, sizeof(id)), "no player, no result");
 
     ma_pick_init(&p);
-    ma_pick_feed(&p, a, "A1B2", "Bugne Test");
-    ma_pick_feed(&p, c, "A1B2", "Bugne Test");
-    ma_pick_feed(&p, b, "A1B2", "Bugne Test");
+    ma_pick_feed(&p, a, "A1B2", "Bugne Test", "");
+    ma_pick_feed(&p, c, "A1B2", "Bugne Test", "");
+    ma_pick_feed(&p, b, "A1B2", "Bugne Test", "");
     CHECK(ma_pick_result(&p, id, sizeof(id)) && !strcmp(id, "upa1b2"), "id match wins over name: %s", id);
 
     ma_pick_init(&p);
-    ma_pick_feed(&p, a, "FFFF", "Bugne Test");
-    ma_pick_feed(&p, c, "FFFF", "Bugne Test");
+    ma_pick_feed(&p, a, "FFFF", "Bugne Test", "");
+    ma_pick_feed(&p, c, "FFFF", "Bugne Test", "");
     CHECK(ma_pick_result(&p, id, sizeof(id)) && !strcmp(id, "up81a861e1"), "name match: %s", id);
 
     ma_pick_init(&p);
-    ma_pick_feed(&p, a, "FFFF", "Nobody");
+    ma_pick_feed(&p, a, "FFFF", "Nobody", "");
     CHECK(ma_pick_result(&p, id, sizeof(id)) && !strcmp(id, "up2cd26b8d1c32"), "the only player");
 
     ma_pick_init(&p);
-    ma_pick_feed(&p, a, "FFFF", "Nobody");
-    ma_pick_feed(&p, c, "FFFF", "Nobody");
+    ma_pick_feed(&p, a, "FFFF", "Nobody", "");
+    ma_pick_feed(&p, c, "FFFF", "Nobody", "");
     CHECK(!ma_pick_result(&p, id, sizeof(id)), "two players, no match: no guess");
 
     ma_pick_init(&p);
-    ma_pick_feed(&p, "{\"name\":\"No id\"}", "FFFF", "No id");
-    ma_pick_feed(&p, "not json", "FFFF", "x");
+    ma_pick_feed(&p, "{\"name\":\"No id\"}", "FFFF", "No id", "");
+    ma_pick_feed(&p, "not json", "FFFF", "x", "");
     CHECK(!ma_pick_result(&p, id, sizeof(id)), "objects without an id are ignored");
 
     ma_pick_init(&p);
-    ma_pick_feed(&p, b, "A1B2", "x");
+    ma_pick_feed(&p, b, "A1B2", "x", "");
     CHECK(!ma_pick_result(&p, id, 4), "result that does not fit is refused");
+
+    // Sendspin client id (library 0.10.0 and later: the player id is the key).
+    const char *key = "4AqeyLuyuKWN9z04qlQdFdOP0ln6p93Jx_mYYhwzNwg";
+    const char *k = "{\"player_id\":\"4AqeyLuyuKWN9z04qlQdFdOP0ln6p93Jx_mYYhwzNwg\","
+                    "\"name\":\"Other name\",\"available\":true}";
+    const char *old_dead = "{\"player_id\":\"upa1b2\",\"name\":\"Bugne Test\",\"available\":false}";
+    const char *new_live = "{\"player_id\":\"4AqeyLuyuKWN9z04qlQdFdOP0ln6p93Jx_mYYhwzNwg\","
+                           "\"name\":\"Bugne Test\",\"available\":true}";
+
+    ma_pick_init(&p);
+    ma_pick_feed(&p, b, "A1B2", "Bugne Test", key);
+    ma_pick_feed(&p, c, "A1B2", "Bugne Test", key);
+    ma_pick_feed(&p, k, "A1B2", "Bugne Test", key);
+    CHECK(ma_pick_result(&p, id, sizeof(id)) && !strcmp(id, key),
+          "client id match wins over the up id and the name: %s", id);
+
+    // The old player still exists, dead, listed first, same name.
+    ma_pick_init(&p);
+    ma_pick_feed(&p, old_dead, "A1B2", "Bugne Test", "");
+    ma_pick_feed(&p, new_live, "A1B2", "Bugne Test", "");
+    CHECK(ma_pick_result(&p, id, sizeof(id)) && !strcmp(id, key),
+          "an unavailable player is ignored: %s", id);
+
+    // An unavailable player is never picked, but it still counts: with this
+    // device's own player down (reboot, Wi-Fi gap), a stranger that happens
+    // to be the only live player must not be guessed.
+    ma_pick_init(&p);
+    ma_pick_feed(&p, old_dead, "FFFF", "Nobody", "");
+    ma_pick_feed(&p, a, "FFFF", "Nobody", "");
+    CHECK(!ma_pick_result(&p, id, sizeof(id)),
+          "an unavailable player still blocks the only-player guess");
+
+    const char *me_dead = "{\"player_id\":\"pl0000\",\"name\":\"Bugne Test\",\"available\":false,"
+                          "\"device_info\":{\"identifiers\":{"
+                          "\"uuid\":\"4AqeyLuyuKWN9z04qlQdFdOP0ln6p93Jx_mYYhwzNwg\"}}}";
+    ma_pick_init(&p);
+    ma_pick_feed(&p, me_dead, "FFFF", "Bugne Test", key);
+    ma_pick_feed(&p, a, "FFFF", "Bugne Test", key);
+    CHECK(!ma_pick_result(&p, id, sizeof(id)),
+          "own player unavailable next to one stranger: no result");
+
+    ma_pick_init(&p);
+    ma_pick_feed(&p, old_dead, "A1B2", "Bugne Test", "");
+    CHECK(!ma_pick_result(&p, id, sizeof(id)), "only an unavailable player: no result");
+
+    // Music Assistant 2.11: the player id is its own ("pl..."), and the client
+    // id sits in device_info.identifiers.uuid. It wins over a name match.
+    const char *pl = "{\"player_id\":\"pl202ca16d349d\",\"name\":\"Renamed on the server\","
+                     "\"available\":true,\"device_info\":{\"identifiers\":{"
+                     "\"mac_address\":\"14:C1:9F:00:A1:B2\","
+                     "\"uuid\":\"4AqeyLuyuKWN9z04qlQdFdOP0ln6p93Jx_mYYhwzNwg\"}}}";
+    ma_pick_init(&p);
+    ma_pick_feed(&p, c, "FFFF", "Bugne Test", key);
+    ma_pick_feed(&p, pl, "FFFF", "Bugne Test", key);
+    CHECK(ma_pick_result(&p, id, sizeof(id)) && !strcmp(id, "pl202ca16d349d"),
+          "client id in the identifiers wins over the name: %s", id);
+
+    ma_pick_init(&p);
+    ma_pick_feed(&p, c, "FFFF", "Bugne Test", "");
+    ma_pick_feed(&p, pl, "FFFF", "Bugne Test", "");
+    CHECK(ma_pick_result(&p, id, sizeof(id)) && !strcmp(id, "up81a861e1"),
+          "no client id: the identifiers are not used: %s", id);
+
+    // A client id that is a prefix of the player id is not a match.
+    ma_pick_init(&p);
+    ma_pick_feed(&p, k, "FFFF", "Nobody", "4Aqey");
+    ma_pick_feed(&p, a, "FFFF", "Nobody", "4Aqey");
+    CHECK(!ma_pick_result(&p, id, sizeof(id)), "client id match is exact");
 }
 
 static void test_user(void)

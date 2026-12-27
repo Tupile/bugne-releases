@@ -9,6 +9,7 @@
 // That is why the address and the token are read by the caller and copied
 // into the request. Every buffer here is PSRAM. The token is never logged.
 #include "ma_client.h"
+#include "source_sendspin.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +39,7 @@ typedef struct {
     char url[CFG_MA_URL_MAX];
     char token[CFG_MA_TOKEN_MAX];
     char device_id[8];
+    char client_id[MA_PLAYER_ID_MAX];  // Sendspin client id, empty before it started
     char name[NAME_MAX_LEN];    // the name Music Assistant shows for this device
 } creds_t;
 
@@ -237,7 +239,7 @@ static void pick_on_obj(const char *obj, size_t len, void *ctx)
 {
     (void)len;
     pick_run_t *r = ctx;
-    ma_pick_feed(&r->pick, obj, r->c->device_id, r->c->name);
+    ma_pick_feed(&r->pick, obj, r->c->device_id, r->c->name, r->c->client_id);
 }
 
 static bool pick_feed(const char *data, size_t n, void *ctx)
@@ -373,6 +375,7 @@ static bool load_creds(creds_t *c)
     if (!c->url[0]) return false;
     if (config_store_get_ma_token(c->token, sizeof(c->token)) != ESP_OK || !c->token[0]) return false;
     strlcpy(c->device_id, board_device_id(), sizeof(c->device_id));
+    source_sendspin_client_id(c->client_id, sizeof(c->client_id));
     // Same rule as the Sendspin player name (source_sendspin_init).
     if (cfg->device_name[0]) strlcpy(c->name, cfg->device_name, sizeof(c->name));
     else snprintf(c->name, sizeof(c->name), "Bugne %s", c->device_id);
