@@ -2790,7 +2790,12 @@ broken_android_meta_hack:
                                 ERROR("broken file structure!");
                             }
                             stack[depth].bytes -= box_bytes;;
-                            depth++;
+                            // Upstream 1a5ea74: this push had no bound, so
+                            // nested broken 'meta' boxes wrote past stack[].
+                            if (++depth >= MAX_CHUNKS_DEPTH)
+                            {
+                                ERROR("too deep atoms nesting!");
+                            }
                             stack[depth].bytes = payload_bytes + 4; // +4 need for missing header
                             stack[depth].format = BOX_ATOM;
                             box_bytes = FullAtomVersionAndFlags;
@@ -2843,13 +2848,16 @@ broken_android_meta_hack:
         if (depth)
         {
             // Skip box with bad size
-            assert(box_bytes > 0);
-            if (box_bytes > stack[depth].bytes)
+            // Upstream 06f20cb: a descriptor length can wrap box_bytes to 0;
+            // that used to be an assert, which reboots the device.
+            if (box_bytes == 0 || box_bytes > stack[depth].bytes)
             {
                 TRACE(("Wrong %c%c%c%c box size: broken file?\n", (box_name >> 24)&255, (box_name >> 16)&255, (box_name >> 8)&255, box_name&255));
                 box_bytes = stack[depth].bytes;
                 box_name = 0;
-                payload_bytes = box_bytes - read_bytes;
+                // Upstream 318be80: the parent can hold less than the header
+                // already read.
+                payload_bytes = (box_bytes > (boxsize_t)read_bytes) ? box_bytes - read_bytes : 0;
             }
             stack[depth].bytes -= box_bytes;
         }
@@ -2911,6 +2919,11 @@ broken_android_meta_hack:
                                 size = READ(1);
                                 tr->entry_size[i] = (size >> 4);
                             }
+                            break;
+                        default:
+                            // Upstream 1a5ea74: unknown field size, an empty
+                            // sample and not an uninitialized one.
+                            tr->entry_size[i] = 0;
                             break;
                         }
                     }
@@ -3199,6 +3212,10 @@ broken_android_meta_hack:
             if (!tr)
                 break;
             tr->object_type_indication = MP4_OBJECT_TYPE_AVC;
+            // Upstream 67a67d0: a second avcC box leaked the first buffer.
+            free(tr->dsi);
+            tr->dsi = NULL;
+            tr->dsi_bytes = 0;
             tr->dsi = (unsigned char*)minimp4_bounded_malloc((size_t)box_bytes);
             if (!tr->dsi)
             {

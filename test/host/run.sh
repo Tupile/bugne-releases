@@ -135,7 +135,7 @@ echo "=== running ==="
 "$OUT/test_adts"
 
 echo "=== building minimp4 bounds host tests ==="
-gcc -std=c11 -Wall -Wextra -g \
+gcc -std=c11 -Wall -Wextra -g -fsanitize=address \
     -I ../../components/decode \
     -o "$OUT/test_minimp4_bounds" \
     test_minimp4_bounds.c
